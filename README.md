@@ -1,6 +1,7 @@
 # Stickerize
 
-[GPL-3.0-only for the first-party iOS software](LICENSE.md) · [License text](COPYING).
+The first-party iOS source is available under [GPL-3.0-only](LICENSE.md) ([full text](COPYING)).
+The [official App Store edition](LICENSE.md#official-apple-app-store-edition) uses the Apple Standard EULA.
 The macOS CLI, Signal export helpers, artwork and examples have separate licensing status.
 
 Turn any photo or image into stickers, then use them everywhere:

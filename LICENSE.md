@@ -30,9 +30,28 @@ The following are outside this grant.
 - Third-party software and its notices retain their own terms. The app includes the
   [libwebp license](stickerize/App/libwebp-LICENSE.txt).
 
-## Distribution
+## Source and independent builds
 
-You may sell copies under GPLv3 subject to its conditions, including the applicable source
-and redistribution requirements. The copyright holders may also offer their own work under
-separate terms. This notice grants no exception to GPLv3 for a store or any other distributor.
-A separate distribution agreement must cover all relevant rights, including those of contributors.
+The GPLv3 grant above covers the listed software. You may build, modify, share and sell
+copies under GPLv3, subject to its conditions, including the applicable source and
+redistribution requirements. The existence of an official App Store edition does not
+limit these rights.
+
+## Official Apple App Store edition
+
+For the official Stickerize app and its extensions delivered through the Apple App Store,
+the application provider licenses its own code to end users separately under the
+[Apple Standard EULA](https://www.apple.com/legal/internet-services/itunes/dev/stdeula/).
+The provider distributes this edition using its own rights and permissions from other
+rights holders. Third-party components retain their applicable licenses and notices.
+
+This arrangement is specific to the official distribution. It grants no GPLv3 exception
+to other distributors. Selecting Release in Xcode does not change the
+license of a copy obtained under GPLv3.
+
+## Contributions
+
+Before including outside work in the official edition, the provider must have permission
+to distribute it on the terms above. If the existing license is insufficient, obtain a
+separate grant from the rights holder or leave the work out of that edition. A GPL-only
+contribution by itself provides no such separate grant.
