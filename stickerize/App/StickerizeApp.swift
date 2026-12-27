@@ -6,9 +6,21 @@ struct StickerizeApp: App {
 
     var body: some Scene {
         WindowGroup {
-            LibraryView()
-                .environment(library)
-                .onOpenURL { library.handle($0) }
+            #if DEBUG && targetEnvironment(simulator)
+            if DebugLaunch.screen == "keyboard" {
+                KeyboardTestHost()
+            } else {
+                libraryContent
+            }
+            #else
+            libraryContent
+            #endif
         }
+    }
+
+    private var libraryContent: some View {
+        LibraryView()
+            .environment(library)
+            .onOpenURL { library.handle($0) }
     }
 }

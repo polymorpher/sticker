@@ -11,7 +11,7 @@ let package = Package(
         .library(name: "StickerizeKit", targets: ["StickerizeKit"]),
         // Vision subject lifting and outlines. Used by the app, the Share extension and the CLI.
         .library(name: "StickerLift", targets: ["StickerLift"]),
-        // WhatsApp / Telegram sticker-pack payloads (WebP via libwebp) and Signal Desktop pack prep. Used by the app and CLI.
+        // Shared pack generation. Signal Desktop conversion is compiled only for macOS.
         .library(name: "StickerExport", targets: ["StickerExport"]),
         .executable(name: "stickerize", targets: ["stickerize"]),
     ],
@@ -26,7 +26,10 @@ let package = Package(
             "StickerizeKit",
             .product(name: "libwebp", package: "libwebp-Xcode"),
         ]),
-        .executableTarget(name: "stickerize", dependencies: ["StickerizeKit", "StickerLift", "StickerExport"]),
+        .executableTarget(
+            name: "stickerize",
+            dependencies: ["StickerizeKit", "StickerLift", "StickerExport"]
+        ),
         // Test helpers shared by the test targets (a ZIP writer for archive fixtures). Not a product.
         .target(name: "StickerizeTestSupport", dependencies: ["StickerizeKit"], path: "Tests/TestSupport"),
         .testTarget(name: "StickerizeKitTests", dependencies: ["StickerizeKit", "StickerizeTestSupport"]),

@@ -60,6 +60,36 @@ final class AnimatedStickerTests: XCTestCase {
         XCTAssertEqual(decoded.duration, 2.0, accuracy: 0.15)
     }
 
+    func testTinyFramesAreSampledBeforePaddingAndKeepTheirTimeline() throws {
+        // Under 5 MiB of input pixels, but at least 686 MiB if all 2,000 padded frames were rendered together.
+        var animation = bouncingSquare(count: 2_000, size: 24, delay: 0.03)
+        animation.delays[123] = 0.68
+        animation.delays[1_999] = 1.1
+        animation.loopCount = 3
+        let encoded = try AnimatedStickerEncoder.encode(animation)
+        XCTAssertEqual(encoded.pixelWidth, 300)
+        XCTAssertEqual(encoded.pixelHeight, 300)
+        let count = AnimatedImageLoader.frameCount(of: encoded.data)
+        XCTAssertGreaterThanOrEqual(count, 2)
+        let stride = try XCTUnwrap(ImageOps.makeRGBAContext(width: 300, height: 300)).bytesPerRow
+        XCTAssertLessThanOrEqual(count * stride * 300, 32 * 1024 * 1024)
+        let decoded = try AnimatedImageLoader.frames(from: encoded.data)
+        XCTAssertEqual(decoded.duration, animation.duration, accuracy: 0.02)
+        XCTAssertEqual(decoded.loopCount, 3)
+        // Reusing the output canvas must preserve both the movement and the transparent pixels it leaves behind.
+        let first = try XCTUnwrap(decoded.frames.first)
+        let last = try XCTUnwrap(decoded.frames.last)
+        XCTAssertGreaterThan(TestImages.pixel(first, x: 120, y: 120).a, 0)
+        XCTAssertEqual(TestImages.pixel(last, x: 120, y: 120).a, 0)
+    }
+
+    func testCannotFitTwoRenderFramesFailsInsteadOfSavingAStill() {
+        let canvas = StickerCanvas(maxPixelDimension: 2500, minPixelDimension: 2500, maxUpscale: 1, maxBytes: 500_000)
+        XCTAssertThrowsError(try AnimatedStickerEncoder.encode(bouncingSquare(count: 2), canvas: canvas)) { error in
+            XCTAssertEqual(error as? StickerEncodingError, .invalidImage)
+        }
+    }
+
     func testLongAnimationsAreSampledWithinTheMemoryBudget() throws {
         let gif = try gifFile(bouncingSquare(count: 30, delay: 0.04))
         // A budget for ~10 frames of 200×200 RGBA.

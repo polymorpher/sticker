@@ -98,10 +98,19 @@ struct LibraryView: View {
             return true
         }
         .sheet(item: $library.editorBatch) { batch in
-            StickerEditorFlow(items: batch.items, store: library.store, destination: batch.destination,
-                              destinationPath: batch.destinationPath) { _ in
-                library.finishEditing()
+            Group {
+                if batch.offersBulkSave {
+                    BatchImportView(batch: batch)
+                } else {
+                    StickerEditorFlow(items: batch.preparedItems(in: batch.destinationPath),
+                                      store: library.store, destination: batch.destination,
+                                      destinationPath: batch.destinationPath) { _ in
+                        library.finishEditing()
+                    }
+                }
             }
+            // Leave through a flow action so owned temporary files are cleaned up exactly once.
+            .interactiveDismissDisabled()
         }
         .sheet(isPresented: $showsSetup, onDismiss: library.presentMessageAgain) {
             SetupGuideView()

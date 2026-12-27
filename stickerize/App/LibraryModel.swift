@@ -18,6 +18,9 @@ final class LibraryModel {
     /// Set by the `stickerize://import` link (from the iMessage app) to open the photo picker for a folder.
     var photoPickerRequest: ImportRequest?
 
+    /// Every successful write posts a notification. The summary refreshes once rather than re-decoding
+    /// the entire manifest on the main thread for each entry in a large archive.
+    @ObservationIgnored private var savingBatch = false
     @ObservationIgnored private var observer: StickerChangeObserver?
     /// Held back while the editor sheet is up: SwiftUI drops an alert presented under a sheet.
     private var messageAfterEditing: UserMessage?
@@ -31,6 +34,27 @@ final class LibraryModel {
         /// The folder the import started in (nil for the top level), and its path's names.
         let destination: UUID?
         let destinationPath: [String]
+        let archiveName: String?
+        let openingNote: UserMessage?
+        /// Nil if a limit stopped scanning before the number of omitted items was known.
+        let skippedCount: Int?
+
+        var offersBulkSave: Bool {
+            #if DEBUG
+            if DebugLaunch.autoSave { return false } // Keep existing automated editor runs working.
+            #endif
+            return items.count > 1 || (archiveName != nil && openingNote != nil)
+        }
+
+        func preparedItems(in path: [String], keepFolders: Bool = true) -> [ImportedImage] {
+            items.map { image in
+                var image = image
+                image.folderPath = keepFolders
+                    ? ImportFolders.relative(image.folderPath, toDestinationNamed: path.last)
+                    : []
+                return image
+            }
+        }
     }
 
     struct ImportRequest: Equatable {
@@ -47,7 +71,10 @@ final class LibraryModel {
     init() {
         ImageImport.purgeTemporaryFiles()
         observer = store.observeChanges { [weak self] in
-            MainActor.assumeIsolated { self?.reload() }
+            MainActor.assumeIsolated {
+                guard let self, !self.savingBatch else { return }
+                self.reload()
+            }
         }
         reload()
     }
@@ -80,14 +107,19 @@ final class LibraryModel {
     /// Files, and every image in a ZIP archive among them (up to `ImageImport.maxImagesPerImport` in all), the
     /// archives' folders recreated inside `folder`.
     func importFiles(_ urls: [URL], into folder: UUID?) async {
-        await importBatch(count: urls.count, into: folder, itemName: { urls[$0].lastPathComponent }) { index, remaining in
+        let archiveName = urls.count == 1 && urls[0].pathExtension.lowercased() == "zip"
+            ? urls[0].lastPathComponent : nil
+        await importBatch(count: urls.count, into: folder, archiveName: archiveName,
+                          itemName: { urls[$0].lastPathComponent }) { index, remaining in
             try await ImageImport.images(pickedFile: urls[index], limits: remaining)
         }
     }
 
     /// Called when the editor sheet closes, whether the images were saved, skipped or cancelled.
-    func finishEditing() {
-        if let batch = editorBatch { ImageImport.discard(batch.items) }
+    func finishEditing(showOpeningNote: Bool = true) {
+        guard let batch = editorBatch else { return }
+        ImageImport.discard(batch.items)
+        messageAfterEditing = showOpeningNote ? batch.openingNote : nil
         editorBatch = nil
         if let pending = messageAfterEditing {
             Task {
@@ -96,6 +128,18 @@ final class LibraryModel {
                 message = pending
                 messageAfterEditing = nil
             }
+        }
+    }
+
+    func saveWholeImages(_ session: BulkStickerImport.Session<ImportedImage>,
+                         progress: @MainActor @Sendable @escaping (Int, Int) -> Void) async -> BulkStickerImport.Result {
+        savingBatch = true
+        defer {
+            savingBatch = false
+            reload()
+        }
+        return await session.run {
+            await progress($0, $1)
         }
     }
 
@@ -114,7 +158,8 @@ final class LibraryModel {
 
     /// `load` gives the images for one picked item (several for a ZIP archive), within the limits given: what's left
     /// of the import's.
-    private func importBatch(count: Int, into folder: UUID?, itemName: (Int) -> String? = { _ in nil },
+    private func importBatch(count: Int, into folder: UUID?, archiveName: String? = nil,
+                             itemName: (Int) -> String? = { _ in nil },
                              load: (Int, ImageFinder.Limits) async throws -> ImageImport.Loaded) async {
         guard count > 0, !isBusy else { return }
         isImporting = true
@@ -136,10 +181,10 @@ final class LibraryModel {
                 loaded.add(error, item: itemName(index))
             }
         }
-        finishImport(loaded, into: folder)
+        finishImport(loaded, into: folder, archiveName: archiveName)
     }
 
-    private func finishImport(_ loaded: ImageImport.Loaded, into folder: UUID?) {
+    private func finishImport(_ loaded: ImageImport.Loaded, into folder: UUID?, archiveName: String? = nil) {
         var notes: [String] = []
         if loaded.reachedLimit {
             notes.append(String(localized: "Only the first \(ImageImport.maxImagesPerImport) images were opened. Import the rest separately."))
@@ -170,13 +215,14 @@ final class LibraryModel {
                     : String(localized: "\(stopped.count) items couldn't be opened: \(reason)"))
             }
         }
-        if loaded.overLimit > 0 {
-            notes.append(loaded.overLimit == 1
-                ? String(localized: "One file in the ZIP archives is larger than one import opens, or nested too deep.")
-                : String(localized: "\(loaded.overLimit) files in the ZIP archives are larger than one import opens, or nested too deep."))
-        }
-        if loaded.failures > 0 {
-            // Counted per image, so a ZIP archive's damaged or password-protected files count one by one.
+        if !loaded.skippedEntries.isEmpty {
+            notes.append(loaded.skippedEntries.joined(separator: "\n"))
+            let remaining = loaded.failures + loaded.overLimit - loaded.skippedEntries.count
+            if remaining > 0 {
+                notes.append(remaining == 1 ? String(localized: "One more item was skipped.")
+                    : String(localized: "\(remaining) more items were skipped."))
+            }
+        } else if loaded.failures > 0 {
             notes.append(loaded.failures == 1
                 ? String(localized: "One item couldn't be read. It may not be an image, may be damaged or password-protected, or couldn't be downloaded.")
                 : String(localized: "\(loaded.failures) items couldn't be read. They may not be images, may be damaged or password-protected, or couldn't be downloaded."))
@@ -187,15 +233,14 @@ final class LibraryModel {
         if loaded.images.isEmpty {
             message = note
         } else {
-            messageAfterEditing = note
-            // The folder may have been deleted while the import loaded; then it goes to the top level.
+            // Preserve the original paths until the person confirms where the batch should go.
             let path = library.path(to: folder)
-            let items = loaded.images.map { image in
-                var image = image
-                image.folderPath = ImportFolders.relative(image.folderPath, toDestinationNamed: path.last?.name)
-                return image
-            }
-            editorBatch = EditorBatch(items: items, destination: path.last?.id, destinationPath: path.map(\.name))
+            let incomplete = loaded.reachedLimit || loaded.tooManyFiles || loaded.leftOutAtByteLimit > 0
+            editorBatch = EditorBatch(
+                items: loaded.images, destination: path.last?.id, destinationPath: path.map(\.name),
+                archiveName: archiveName, openingNote: note,
+                skippedCount: incomplete ? nil : loaded.failures + loaded.overLimit + loaded.unpackProblems.count
+            )
         }
     }
 

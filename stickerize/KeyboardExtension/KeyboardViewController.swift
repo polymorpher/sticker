@@ -2,21 +2,16 @@ import StickerizeKit
 import UIKit
 import UniformTypeIdentifiers
 
-/// Sticker keyboard for apps that don't host iMessage apps (WhatsApp, Telegram, Signal, Slack, Mail…).
-///
-/// A sticker picker, not a typing keyboard: keyboards can only insert text (UITextDocumentProxy has no image API), so
-/// tapping a sticker copies its PNG and the user pastes it. Copying needs Full Access; without it the keyboard still
-/// shows the stickers (the App Group is readable) and explains how to turn it on.
-/// A header picks a folder to show. With no way to type into its own search field, it searches by the word just typed
-/// in the app's text field instead: the stickers matching it are shown, with a button to show everything again.
-/// Memory is tight in keyboards (tens of MB), so it only decodes cell-sized thumbnails and never links Vision.
+/// A sticker grid with an optional typing page. Text goes directly to the host document. Images are
+/// copied locally for the user to paste. Only this image-copy step requires Full Access.
+/// The grid decodes cell-sized thumbnails and never links Vision.
 final class KeyboardViewController: UIInputViewController {
     private let store = StickerStore.makeDefault()
     private var library = StickerLibrary()
     /// The folder shown (nil for all stickers).
     private var scope: UUID?
-    /// Stickers matching the word before the cursor, while that's what is shown.
-    private var match: (word: String, stickers: [Sticker])?
+    /// Keep only the last token while a match is visible, so the × can dismiss it without another proxy read.
+    private var matchedWord: String?
     /// The typed word whose matches the user dismissed; it isn't matched again until a different word is typed.
     private var dismissedWord: String?
     /// What the grid shows.
@@ -27,15 +22,34 @@ final class KeyboardViewController: UIInputViewController {
     private lazy var collectionView = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
     /// Centred over the grid when there are no stickers.
     private let messageLabel = UILabel()
-    /// Above the grid when stickers exist but Full Access is off.
-    private let bannerLabel = PaddedLabel()
-    private let toastLabel = PaddedLabel()
+    /// Keep all of the grid available when copy is disabled.
+    private let copyLock = UIImageView(image: UIImage(systemName: "lock.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14)))
+    private let statusButton = UIButton(type: .system)
     private let globeButton = UIButton(type: .system)
     private let header = UIStackView()
+    private let stickerPanel = UIView()
+    private let abcButton = UIButton(type: .system)
+    private let stickersButton = UIButton(type: .system)
+    private let accessLabel = UILabel()
+    private var isTyping = false
+    private var isPresented = false
+    // This opt-in personal build omits the typing switch. The store build always offers both modes.
+    #if STICKERIZE_PICKER_ONLY && DEBUG
+    private var pickerOnly: Bool { true }
+    #else
+    private var pickerOnly: Bool { false }
+    #endif
+    private let body = UIView()
+    private var typingView: TypingKeysView?
     private let scopeButton = FolderScopeButton()
     private let matchButton = UIButton(type: .system)
     private let scopeList = FolderScopeList()
     private var toastHideWork: DispatchWorkItem?
+    private var copiedID: UUID?
+    private static let accent = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(red: 0.95, green: 0.3, blue: 0.52, alpha: 1)
+                                           : UIColor(red: 0.8, green: 0.12, blue: 0.38, alpha: 1)
+    }
     private var heightConstraint: NSLayoutConstraint?
 
     override func loadView() {
@@ -53,32 +67,60 @@ final class KeyboardViewController: UIInputViewController {
         thumbnails.totalCostLimit = 20 * 1024 * 1024
         setUpViews()
         observer = store.observeChanges { [weak self] in
-            MainActor.assumeIsolated { self?.reload() }
+            MainActor.assumeIsolated {
+                guard let self, self.isPresented, !self.isTyping else { return }
+                self.reload()
+            }
         }
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        // Full Access can change between appearances.
+        isPresented = true
+        // Full Access and the shared suggestions preference can change between appearances.
         reload()
     }
 
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
+        guard isPresented else { return }
+        if isTyping {
+            typingView?.returnKeyTitle = Self.returnTitle(for: textDocumentProxy.returnKeyType)
+        } else {
+            showStickers()
+        }
+    }
+
+    override func selectionDidChange(_ textInput: UITextInput?) {
+        super.selectionDidChange(textInput)
+        guard isPresented, !isTyping else { return }
         showStickers()
     }
 
     override func viewWillLayoutSubviews() {
         // On Face ID iPhones the system draws its own globe key below the keyboard; elsewhere we must offer one.
         globeButton.isHidden = !needsInputModeSwitchKey
-        collectionView.contentInset.bottom = needsInputModeSwitchKey ? 52 : 0
-        scopeList.bottomInset = needsInputModeSwitchKey ? 52 : 0
+        header.isHidden = pickerOnly && library.isEmpty && !needsInputModeSwitchKey
         heightConstraint?.constant = preferredHeight
         super.viewWillLayoutSubviews()
     }
 
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        isPresented = false
+        typingView?.stopDeleting()
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        // A fresh invocation starts with stickers and never carries a filter or a held key to another app.
+        dismissedWord = nil
+        clearMatch()
+        clearToast()
+        isTyping = false
+        typingView?.reset()
+        setScopeListHidden(true)
+        updateMode()
         thumbnails.removeAllObjects()
     }
 
@@ -97,44 +139,111 @@ final class KeyboardViewController: UIInputViewController {
         return traitCollection.userInterfaceIdiom == .pad ? 380 : 320
     }
 
+    // MARK: Keyboard modes
+
+    private func setTyping(_ typing: Bool) {
+        guard !pickerOnly, isTyping != typing else { return }
+        // Opening the sticker picker never pays for building a full set of keys.
+        if typing && typingView == nil {
+            let keys = TypingKeysView()
+            keys.onText = { [weak self] text in self?.textDocumentProxy.insertText(text) }
+            keys.onDelete = { [weak self] in self?.textDocumentProxy.deleteBackward() }
+            keys.translatesAutoresizingMaskIntoConstraints = false
+            body.addSubview(keys)
+            pin(keys, to: body)
+            typingView = keys
+        }
+        guard let typingView else { return }
+        isTyping = typing
+        clearToast()
+        setScopeListHidden(true)
+        typingView.reset()
+        if typing {
+            clearMatch()
+            typingView.returnKeyTitle = Self.returnTitle(for: textDocumentProxy.returnKeyType)
+        } else {
+            reload()
+        }
+        updateMode()
+        UIAccessibility.post(notification: .layoutChanged, argument: typing ? stickersButton : abcButton)
+    }
+
+    private func updateMode() {
+        stickerPanel.isHidden = isTyping
+        typingView?.isHidden = !isTyping
+        abcButton.isHidden = isTyping || pickerOnly
+        stickersButton.isHidden = !isTyping
+        accessLabel.isHidden = !isTyping || hasFullAccess
+        copyLock.isHidden = isTyping || hasFullAccess || library.stickers.isEmpty || !statusButton.isHidden
+        scopeButton.isHidden = isTyping || library.isEmpty || !statusButton.isHidden
+        matchButton.isHidden = isTyping || matchedWord == nil || !statusButton.isHidden
+    }
+
+    private static func returnTitle(for type: UIReturnKeyType?) -> String {
+        switch type ?? .default {
+        case .go: String(localized: "go")
+        case .search, .google, .yahoo: String(localized: "search")
+        case .send: String(localized: "send")
+        case .done: String(localized: "done")
+        case .next: String(localized: "next")
+        case .join: String(localized: "join")
+        case .continue: String(localized: "continue")
+        case .route: String(localized: "route")
+        case .emergencyCall: String(localized: "call")
+        default: String(localized: "return")
+        }
+    }
+
     // MARK: Stickers
 
     private func reload() {
         // A plain read: without Full Access the App Group is read-only, and readers never write.
         library = (try? store.library()) ?? StickerLibrary()
         if let scope, library.folder(scope) == nil { self.scope = nil }
-        if !scopeList.isHidden { scopeList.show(library, current: scope) }
+        if library.isEmpty { setScopeListHidden(true) }
+        else if !scopeList.isHidden { scopeList.show(library, current: scope) }
         // Every cell again, not just when the stickers change: Full Access (cell opacity) or a name may have.
         showStickers(reloadingCells: true)
     }
 
     /// Fills the grid: the stickers matching the word just typed, if any, otherwise the folder shown.
     private func showStickers(reloadingCells: Bool = false) {
-        let word = StickerLibrary.typedWord(in: textDocumentProxy.documentContextBeforeInput)
+        // Never request document text while typing, when suggestions are disabled or for an empty library.
+        // The transient context stays on this stack. It is never persisted, logged or sent to the host app.
+        let canSuggest = isPresented && !isTyping && !library.stickers.isEmpty && StickerPreferences.suggestionsEnabled
+        let context = canSuggest ? textDocumentProxy.documentContextBeforeInput : nil
+        let word = StickerLibrary.typedWord(in: context)
         if word != dismissedWord { dismissedWord = nil }
         let previous = stickers.map(\.id)
-        match = word != nil && word == dismissedWord ? nil
-            : library.suggestions(forTextBefore: textDocumentProxy.documentContextBeforeInput, in: scope)
+        let match = word == dismissedWord ? nil : library.suggestions(forTextBefore: context, in: scope)
         stickers = match?.stickers ?? library.stickers(inTree: scope)
         if reloadingCells || stickers.map(\.id) != previous { collectionView.reloadData() }
 
         scopeButton.update(path: library.path(to: scope).map(\.name), isOpen: !scopeList.isHidden)
         if let match {
+            matchedWord = word
             var configuration = matchButton.configuration
-            configuration?.title = String(localized: "“\(match.word)”")
+            configuration?.title = match.word
             matchButton.configuration = configuration
             matchButton.accessibilityLabel = String(localized: "Showing stickers matching \(match.word)")
             matchButton.accessibilityHint = scope == nil
                 ? String(localized: "Shows all stickers again") : String(localized: "Shows this folder's stickers again")
+        } else {
+            clearMatch()
         }
-        matchButton.isHidden = match == nil
-        header.isHidden = library.isEmpty
+        updateMode()
         messageLabel.text = store.location == .local
             ? String(localized: "Stickerize can't reach its shared library. Open the app for details.")
             : scope != nil && !library.stickers.isEmpty ? String(localized: "No stickers in this folder yet.")
             : String(localized: "No stickers yet. Open the Stickerize app to make some.")
         messageLabel.isHidden = !stickers.isEmpty
-        bannerLabel.isHidden = library.stickers.isEmpty || hasFullAccess
+    }
+
+    private func clearMatch() {
+        matchedWord = nil
+        matchButton.configuration?.title = nil
+        matchButton.accessibilityLabel = nil
+        matchButton.accessibilityHint = nil
     }
 
     private func pick(_ folder: UUID?) {
@@ -149,14 +258,14 @@ final class KeyboardViewController: UIInputViewController {
         if !hidden { scopeList.show(library, current: scope) }
         scopeList.isHidden = hidden
         // VoiceOver would otherwise still reach the stickers under the list.
-        for covered in [collectionView, bannerLabel, messageLabel] as [UIView] { covered.accessibilityElementsHidden = !hidden }
+        for covered in [collectionView, messageLabel] as [UIView] { covered.accessibilityElementsHidden = !hidden }
         scopeButton.update(path: library.path(to: scope).map(\.name), isOpen: !hidden)
-        if changed { UIAccessibility.post(notification: .layoutChanged, argument: hidden ? collectionView : scopeList) }
+        if changed && isPresented && !isTyping { UIAccessibility.post(notification: .layoutChanged, argument: hidden ? collectionView : scopeList) }
     }
 
     private func copy(_ sticker: Sticker) {
         guard hasFullAccess else {
-            showToast(String(localized: "Turn on Full Access in Settings to copy stickers."))
+            showToast(String(localized: "Allow Full Access in Settings"))
             return
         }
         guard let item = try? store.pasteboardItem(for: sticker) else {
@@ -168,7 +277,7 @@ final class KeyboardViewController: UIInputViewController {
         // without alpha or animation, and some apps prefer it.
         UIPasteboard.general.setItems([[item.type.identifier: item.data]], options: [.localOnly: true])
         UIDevice.current.playInputClick()
-        showToast(String(localized: "Copied. Touch and hold the message field, then tap Paste."))
+        showToast(String(localized: "✓ Copied · Hold to paste"), copied: sticker.id)
     }
 
     // MARK: Layout
@@ -176,6 +285,7 @@ final class KeyboardViewController: UIInputViewController {
     private func setUpViews() {
         guard let inputView else { return }
 
+        collectionView.accessibilityIdentifier = "keyboard.grid"
         collectionView.backgroundColor = .clear
         collectionView.dataSource = self
         collectionView.delegate = self
@@ -187,42 +297,45 @@ final class KeyboardViewController: UIInputViewController {
         messageLabel.adjustsFontForContentSizeCategory = true
         messageLabel.textColor = .secondaryLabel
 
-        bannerLabel.text = String(localized: "To copy stickers, turn on Full Access in Settings › General › Keyboard › Keyboards › Stickerize.")
-        bannerLabel.font = .preferredFont(forTextStyle: .caption1)
-        bannerLabel.adjustsFontForContentSizeCategory = true
-        bannerLabel.numberOfLines = 0
-        bannerLabel.textAlignment = .center
-        bannerLabel.textColor = .label
-        bannerLabel.backgroundColor = .secondarySystemBackground
-        bannerLabel.layer.cornerRadius = 10
-        bannerLabel.layer.masksToBounds = true
-        bannerLabel.isHidden = true
+        copyLock.tintColor = .secondaryLabel
+        copyLock.isAccessibilityElement = true
+        copyLock.accessibilityIdentifier = "keyboard.copyLocked"
+        copyLock.accessibilityLabel = String(localized: "Copying stickers needs Full Access")
 
-        toastLabel.font = .preferredFont(forTextStyle: .footnote)
-        toastLabel.textColor = .white
-        toastLabel.backgroundColor = UIColor.black.withAlphaComponent(0.78)
-        toastLabel.numberOfLines = 0
-        toastLabel.textAlignment = .center
-        toastLabel.layer.cornerRadius = 10
-        toastLabel.layer.masksToBounds = true
-        toastLabel.alpha = 0
-        toastLabel.isUserInteractionEnabled = false
+        statusButton.accessibilityIdentifier = "keyboard.copyStatus"
+        statusButton.accessibilityHint = String(localized: "Dismiss to show sticker filters")
+        statusButton.setTitleColor(Self.accent, for: .normal)
+        statusButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+        statusButton.titleLabel?.adjustsFontSizeToFitWidth = true
+        statusButton.titleLabel?.minimumScaleFactor = 0.7
+        statusButton.isHidden = true
+        statusButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        statusButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        statusButton.addAction(UIAction { [weak self] _ in self?.clearToast() }, for: .primaryActionTriggered)
 
         var globe = UIButton.Configuration.filled()
         globe.image = UIImage(systemName: "globe")
         globe.baseForegroundColor = .label
         globe.baseBackgroundColor = .secondarySystemBackground
         globe.cornerStyle = .capsule
+        globe.contentInsets = .zero
         globeButton.configuration = globe
+        globeButton.accessibilityIdentifier = "keyboard.next"
         globeButton.accessibilityLabel = String(localized: "Next keyboard")
         globeButton.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
         globeButton.isHidden = true
 
+        scopeButton.accessibilityIdentifier = "keyboard.scope"
+        scopeButton.configuration?.baseForegroundColor = .label
+        scopeButton.configuration?.background.backgroundColor = .secondarySystemBackground
+        scopeButton.configuration?.cornerStyle = .capsule
         scopeButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             setScopeListHidden(!scopeList.isHidden)
         }, for: .primaryActionTriggered)
         var chip = UIButton.Configuration.tinted()
+        chip.baseForegroundColor = Self.accent
+        matchButton.accessibilityIdentifier = "keyboard.match"
         chip.image = UIImage(systemName: "xmark.circle.fill", withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption1))
         chip.imagePlacement = .trailing
         chip.imagePadding = 4
@@ -239,59 +352,111 @@ final class KeyboardViewController: UIInputViewController {
         matchButton.isHidden = true
         matchButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            dismissedWord = StickerLibrary.typedWord(in: textDocumentProxy.documentContextBeforeInput)
+            dismissedWord = matchedWord
             showStickers()
         }, for: .primaryActionTriggered)
+        if !pickerOnly {
+            configureModeButton(abcButton, title: "ABC", identifier: "keyboard.abc", typing: true)
+            configureModeButton(stickersButton, title: String(localized: "Stickers"), identifier: "keyboard.stickers", typing: false)
+            accessLabel.text = String(localized: "Full Access off")
+            accessLabel.textColor = .secondaryLabel
+            accessLabel.font = .systemFont(ofSize: 14, weight: .medium)
+            accessLabel.accessibilityIdentifier = "keyboard.accessOff"
+        }
+
         let spacer = UIView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        scopeButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        header.addArrangedSubview(scopeButton)
-        header.addArrangedSubview(spacer)
-        header.addArrangedSubview(matchButton)
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        scopeButton.setContentCompressionResistancePriority(.init(200), for: .horizontal)
+        matchButton.setContentCompressionResistancePriority(.init(250), for: .horizontal)
+        for item in [globeButton, stickersButton, scopeButton, matchButton, statusButton, spacer, copyLock, abcButton, accessLabel] {
+            header.addArrangedSubview(item)
+        }
         header.axis = .horizontal
         header.alignment = .center
-        header.spacing = 8
-        header.heightAnchor.constraint(greaterThanOrEqualToConstant: 32).isActive = true
+        header.spacing = 5
+        // Allow the personal picker's header to collapse when its library is empty.
+        let headerHeight = header.heightAnchor.constraint(equalToConstant: 44)
+        headerHeight.priority = .init(999)
+        headerHeight.isActive = true
+        let globeWidth = globeButton.widthAnchor.constraint(equalToConstant: 44)
+        globeWidth.priority = .init(999)
+        globeWidth.isActive = true
+        // 32-point pills inside 44-point targets. Both builds reserve the same space.
+        for button in [globeButton, scopeButton, matchButton, abcButton, stickersButton] {
+            button.configuration?.background.backgroundInsets = .init(top: 6, leading: 0, bottom: 6, trailing: 0)
+            button.heightAnchor.constraint(equalTo: header.heightAnchor).isActive = true
+        }
+        let minScopeWidth = scopeButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 64)
+        minScopeWidth.priority = .init(990)
+        minScopeWidth.isActive = true
 
         scopeList.isHidden = true
         scopeList.backgroundColor = .systemBackground
         scopeList.onPick = { [weak self] folder in self?.pick(folder) }
 
-        // The header and banner sit above the grid (a hidden arranged view takes no space).
-        let column = UIStackView(arrangedSubviews: [header, bannerLabel, collectionView])
-        column.axis = .vertical
-        column.spacing = 4
-        column.isLayoutMarginsRelativeArrangement = true
-        column.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 0, trailing: 6)
-
-        for subview in [column, messageLabel, scopeList, globeButton, toastLabel] as [UIView] {
+        for subview in [collectionView, messageLabel, scopeList] as [UIView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
-            inputView.addSubview(subview)
+            stickerPanel.addSubview(subview)
         }
+
+        // Two sibling panels keep the grid laid out at its original scroll position while typing.
+        stickerPanel.translatesAutoresizingMaskIntoConstraints = false
+        body.addSubview(stickerPanel)
+        pin(stickerPanel, to: body)
+        let column = UIStackView(arrangedSubviews: [header, body])
+        column.axis = .vertical
+        column.isLayoutMarginsRelativeArrangement = true
+        column.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6)
+        column.translatesAutoresizingMaskIntoConstraints = false
+        inputView.addSubview(column)
+        updateMode()
+        pin(collectionView, to: stickerPanel)
+        pin(scopeList, to: stickerPanel)
         let height = inputView.heightAnchor.constraint(equalToConstant: 320)
         height.priority = .defaultHigh
         heightConstraint = height
         NSLayoutConstraint.activate([
             height,
             column.topAnchor.constraint(equalTo: inputView.topAnchor),
-            column.leadingAnchor.constraint(equalTo: inputView.leadingAnchor),
-            column.trailingAnchor.constraint(equalTo: inputView.trailingAnchor),
+            column.leadingAnchor.constraint(equalTo: inputView.safeAreaLayoutGuide.leadingAnchor),
+            column.trailingAnchor.constraint(equalTo: inputView.safeAreaLayoutGuide.trailingAnchor),
             column.bottomAnchor.constraint(equalTo: inputView.safeAreaLayoutGuide.bottomAnchor),
             messageLabel.centerYAnchor.constraint(equalTo: collectionView.centerYAnchor),
-            scopeList.topAnchor.constraint(equalTo: header.bottomAnchor),
-            scopeList.leadingAnchor.constraint(equalTo: inputView.leadingAnchor),
-            scopeList.trailingAnchor.constraint(equalTo: inputView.trailingAnchor),
-            scopeList.bottomAnchor.constraint(equalTo: inputView.safeAreaLayoutGuide.bottomAnchor),
-            messageLabel.leadingAnchor.constraint(equalTo: inputView.leadingAnchor, constant: 24),
-            messageLabel.trailingAnchor.constraint(equalTo: inputView.trailingAnchor, constant: -24),
-            globeButton.leadingAnchor.constraint(equalTo: inputView.leadingAnchor, constant: 10),
-            globeButton.bottomAnchor.constraint(equalTo: inputView.safeAreaLayoutGuide.bottomAnchor, constant: -6),
-            globeButton.widthAnchor.constraint(equalToConstant: 44),
-            globeButton.heightAnchor.constraint(equalToConstant: 44),
-            toastLabel.topAnchor.constraint(equalTo: inputView.topAnchor, constant: 10),
-            toastLabel.centerXAnchor.constraint(equalTo: inputView.centerXAnchor),
-            toastLabel.widthAnchor.constraint(lessThanOrEqualTo: inputView.widthAnchor, constant: -32),
+            messageLabel.leadingAnchor.constraint(equalTo: stickerPanel.leadingAnchor, constant: 18),
+            messageLabel.trailingAnchor.constraint(equalTo: stickerPanel.trailingAnchor, constant: -18),
         ])
+    }
+
+    private func pin(_ child: UIView, to parent: UIView) {
+        NSLayoutConstraint.activate([
+            child.topAnchor.constraint(equalTo: parent.topAnchor),
+            child.bottomAnchor.constraint(equalTo: parent.bottomAnchor),
+            child.leadingAnchor.constraint(equalTo: parent.leadingAnchor),
+            child.trailingAnchor.constraint(equalTo: parent.trailingAnchor),
+        ])
+    }
+
+    private func configureModeButton(_ button: UIButton, title: String, identifier: String, typing: Bool) {
+        var config = UIButton.Configuration.filled()
+        config.title = title
+        config.baseForegroundColor = Self.accent
+        config.baseBackgroundColor = .secondarySystemBackground
+        config.cornerStyle = .capsule
+        config.contentInsets = .init(top: 0, leading: 12, bottom: 0, trailing: 12)
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var attributes = attributes
+            attributes.font = .systemFont(ofSize: 15, weight: .semibold)
+            return attributes
+        }
+        if !typing {
+            config.image = UIImage(systemName: "face.smiling")
+            config.imagePadding = 6
+        }
+        button.configuration = config
+        button.accessibilityIdentifier = identifier
+        button.accessibilityHint = typing ? String(localized: "Show typing keys") : String(localized: "Show stickers")
+        button.setContentCompressionResistancePriority(.init(998), for: .horizontal)
+        button.addAction(UIAction { [weak self] _ in self?.setTyping(typing) }, for: .primaryActionTriggered)
     }
 
     /// Three columns on an iPhone in portrait (cells of about 130 pt); more on wider screens.
@@ -305,7 +470,8 @@ final class KeyboardViewController: UIInputViewController {
             let fraction = 1 / CGFloat(columns)
             let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: .fractionalWidth(fraction),
                                                                 heightDimension: .fractionalWidth(fraction)))
-            item.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4)
+            // Preserve the original first row and inter-row gap with the larger header targets.
+            item.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 4, bottom: 6, trailing: 4)
             let group = NSCollectionLayoutGroup.horizontal(layoutSize: .init(widthDimension: .fractionalWidth(1),
                                                                              heightDimension: .fractionalWidth(fraction)),
                                                            repeatingSubitem: item, count: columns)
@@ -315,16 +481,32 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func showToast(_ text: String) {
-        toastLabel.text = text
-        UIAccessibility.post(notification: .announcement, argument: text)
+    private func clearToast() {
         toastHideWork?.cancel()
-        UIView.animate(withDuration: 0.15) { self.toastLabel.alpha = 1 }
-        let work = DispatchWorkItem { [weak self] in
-            UIView.animate(withDuration: 0.3) { self?.toastLabel.alpha = 0 }
+        toastHideWork = nil
+        copiedID = nil
+        statusButton.isHidden = true
+        updateCopiedCells()
+        updateMode()
+    }
+
+    private func updateCopiedCells() {
+        for case let cell as StickerCell in collectionView.visibleCells {
+            cell.displayCopied(copiedID != nil && cell.stickerID == copiedID, accent: Self.accent)
         }
+    }
+
+    private func showToast(_ text: String, copied: UUID? = nil) {
+        toastHideWork?.cancel()
+        copiedID = copied
+        updateCopiedCells()
+        statusButton.setTitle(text, for: .normal)
+        statusButton.isHidden = false
+        updateMode()
+        UIAccessibility.post(notification: .announcement, argument: text)
+        let work = DispatchWorkItem { [weak self] in self?.clearToast() }
         toastHideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
     }
 
     private func thumbnail(for sticker: Sticker, pixelSize: Int, completion: @escaping @MainActor (UIImage?) -> Void) {
@@ -352,10 +534,14 @@ extension KeyboardViewController: UICollectionViewDataSource, UICollectionViewDe
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: StickerCell.reuseIdentifier, for: indexPath) as! StickerCell
         let sticker = stickers[indexPath.item]
         cell.stickerID = sticker.id
+        cell.accessibilityIdentifier = "keyboard.sticker.\(indexPath.item)"
+        cell.displayCopied(copiedID == sticker.id, accent: Self.accent)
         cell.imageView.image = nil
         cell.badge.isHidden = !sticker.isAnimated
         cell.accessibilityLabel = sticker.isAnimated ? String(localized: "\(sticker.name), animated") : sticker.name
-        cell.contentView.alpha = hasFullAccess ? 1 : 0.5
+        cell.accessibilityHint = hasFullAccess ? String(localized: "Copies the sticker so you can paste it")
+            : String(localized: "Copying requires Full Access. You can still browse stickers.")
+        cell.contentView.alpha = hasFullAccess ? 1 : 0.78
         // Decode at the cell's real size (stickers are at most 618 px, so this never upscales).
         let side = collectionView.bounds.width / CGFloat(Self.columnCount(forWidth: collectionView.bounds.width))
         let pixels = max(64, Int(side * traitCollection.displayScale))
@@ -368,6 +554,7 @@ extension KeyboardViewController: UICollectionViewDataSource, UICollectionViewDe
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: true)
+        guard stickers.indices.contains(indexPath.item) else { return }
         copy(stickers[indexPath.item])
     }
 }
@@ -408,7 +595,13 @@ private final class StickerCell: UICollectionViewCell {
         ])
         isAccessibilityElement = true
         accessibilityTraits = .button
-        accessibilityHint = String(localized: "Copies the sticker so you can paste it")
+        contentView.layer.cornerRadius = 19
+    }
+
+    func displayCopied(_ copied: Bool, accent: UIColor) {
+        contentView.layer.borderColor = accent.cgColor
+        contentView.layer.borderWidth = copied ? 1.5 : 0
+        accessibilityValue = copied ? String(localized: "Copied") : nil
     }
 
     @available(*, unavailable)
@@ -416,18 +609,5 @@ private final class StickerCell: UICollectionViewCell {
 
     override var isHighlighted: Bool {
         didSet { imageView.alpha = isHighlighted ? 0.5 : 1 }
-    }
-}
-
-private final class PaddedLabel: UILabel {
-    private let insets = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
-
-    override func textRect(forBounds bounds: CGRect, limitedToNumberOfLines numberOfLines: Int) -> CGRect {
-        let rect = super.textRect(forBounds: bounds.inset(by: insets), limitedToNumberOfLines: numberOfLines)
-        return rect.inset(by: UIEdgeInsets(top: -insets.top, left: -insets.left, bottom: -insets.bottom, right: -insets.right))
-    }
-
-    override func drawText(in rect: CGRect) {
-        super.drawText(in: rect.inset(by: insets))
     }
 }

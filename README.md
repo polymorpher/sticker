@@ -1,13 +1,16 @@
 # Stickerize
 
+[GPL-3.0-only for the first-party iOS software](LICENSE.md) · [License text](COPYING).
+The macOS CLI, Signal export helpers, artwork and examples have separate licensing status.
+
 Turn any photo or image into stickers, then use them everywhere:
 
 - **Messages, and the system Stickers drawer in every app.** The iMessage extension opts into the *media* presentation
   context, so iOS also lists it in the emoji keyboard's Stickers section (any app), FaceTime and Markup.
 - **WhatsApp and Telegram packs.** Pick 3–30 stickers (WhatsApp) or up to 120 (Telegram) and add them through each app's
   official import API. They then live in that app's own sticker picker.
-- **Any other app** (Signal, Slack, Mail…): the Stickerize keyboard is a sticker picker. Tap a sticker to copy it, then
-  paste it into the chat.
+- **Any other app** (Signal, Slack, Mail…): the keyboard opens to the sticker grid. Tap a sticker to copy it,
+  then paste it into the chat. Tap **ABC** for typing and **Stickers** to return.
 - **Signal sticker packs** (Desktop upload): convert a folder or ZIP of stickers — including WeChat favorites exported
   with [export-wechat-emoji](https://github.com/liusheng22/export-wechat-emoji) — into PNG / APNG packs with the CLI
   `stickerize signal-pack`, then upload in Signal Desktop (**File → Create/Upload Sticker Pack**).
@@ -43,7 +46,7 @@ Everything lives in `stickerize/`:
 | `App/` | SwiftUI container app: library, import, sticker page, WhatsApp/Telegram export, setup guide. |
 | `Shared/` | The sticker editor and import helpers, compiled into the app and the Share extension. |
 | `MessagesExtension/` | iMessage app: a folder picker and search over an `MSStickerBrowserViewController` of the shared library. |
-| `KeyboardExtension/` | Sticker keyboard: a grid of your stickers, by folder or matching the word just typed; tap one to copy it. |
+| `KeyboardExtension/` | Sticker grid with folder and word filters, image copy and a separate typing view. |
 | `ExtensionUI/` | The folder list both extensions share. |
 | `ShareExtension/` | "Stickerize" in the share sheet, same editor as the app. |
 | `StickerizeKit/` | Swift package. `StickerizeKit`: storage, decoding, normalization (no Vision, safe for every extension). `StickerLift`: Vision subject lifting and outlines. `StickerExport`: WhatsApp/Telegram payloads (libwebp) and Signal Desktop pack prep (PNG/APNG). `stickerize`: the CLI. Plus tests. |
@@ -65,6 +68,17 @@ open stickerize/Stickerize.xcodeproj
 **Simulator:** select the *Stickerize* scheme and run. No team is needed. Don't build simulator copies with
 `CODE_SIGNING_ALLOWED=NO`: that drops the entitlements, the App Group stops working, and the extensions can't see the
 library (the app then shows a warning).
+
+**Personal sticker-only keyboard.** For a Debug build without the ABC button, add this line to
+`stickerize/Config/Local.xcconfig` (git-ignored). Keep your existing team and identifiers.
+
+```xcconfig
+STICKERIZE_PICKER_ONLY = YES
+```
+
+Omit the line or set it to `NO` to test the standard layout. Release ignores this setting.
+Both modes start on stickers. There is no extra row of typing keys in the sticker grid.
+Changing this setting does not change your App Group or move your library.
 
 **Device:** put your team in `stickerize/Config/Local.xcconfig` (git-ignored), and change the bundle ID prefix if
 `xyz.hiddenstate.stickerize` isn't yours:
@@ -115,13 +129,19 @@ library. After deleting it and installing the new build, merge its backup in wit
 cd stickerize/StickerizeKit && swift test
 ```
 
-246 tests cover decoding, orientation, normalization limits, animated GIFs, naming, the store and its folders (damaged
+The package tests cover decoding, orientation, normalization limits, animated GIFs, naming, the store and its folders (damaged
 and newer manifests included), where it lives and the move there from older builds, merging libraries, search, Vision lifting on the samples, outlines, the WebP/pack payloads, Signal packs
 (checked against what Signal's sticker creator accepts) and ZIP archives (damaged, encrypted and hostile ones included,
 name decoding measured on generated names, and how their folders become sticker folders). Vision tests run on the Mac only: Vision's instance masks don't run in the iOS Simulator.
 The scheme's Test action runs the same package tests plus the UI tests in the simulator.
 
 ## ZIP archives
+
+In the iOS app, select several images or open a ZIP to preview the import. Choose a destination,
+keep or flatten folders, and keep animations or use the first frame. **Save all** processes whole
+images in sequence. **Review one by one** opens the editor for individual cutouts and outlines.
+Review skipped entries before saving. Stopping keeps completed stickers and lets you resume
+the remaining items while the import sheet is open. Starting a new import can create duplicates.
 
 The app (Files, paste, drag and drop) and `stickerize signal-pack` both take ZIP archives:
 
@@ -190,9 +210,9 @@ The app (Files, paste, drag and drop) and `stickerize signal-pack` both take ZIP
   one folder, or the magnifying glass to search. Apple gives the compact drawer no keyboard, so searching asks for the
   expanded drawer first; if the host doesn't expand it, the field says to pull the drawer up and tap it. Whether the
   drawer expands, or can be pulled up, in the emoji keyboard of other apps hasn't been checked on a device. In the
-  **keyboard**, which can't type into its own search field, type a word such as "cat" in the message field before
-  switching: the stickers in the folder shown whose name, emoji or folder has a word starting with it are shown, with
-  a button to show the folder again. Words need three letters (two in Korean); Chinese, Japanese, Thai and other text
+  **keyboard**, type a word such as "cat" in the message field with **ABC** or another keyboard.
+  Return to the grid to see matches from sticker names, emoji and folder names in the current folder.
+  Tap the word to clear the filter. Words need three letters (two in Korean); Chinese, Japanese, Thai and other text
   written without spaces is matched by its longest ending that finds anything ("我好开心" finds "开心"), and by one
   character only when that's all that was typed. iOS's own emoji-keyboard search has no way in for apps.
 - **Sending stickers friends can save.** iOS lets people who receive a sticker save it only if it was made on the
@@ -212,9 +232,12 @@ folders drops them on its next change.
 
 - **Messages / Stickers drawer:** nothing to set up. Open the emoji keyboard and tap Stickers, or in Messages tap
   **+ › Stickers**.
-- **Keyboard:** Settings › General › Keyboard › Keyboards › Add New Keyboard › **Stickerize**. Then tap Stickerize and
-  turn on **Allow Full Access**, which copying stickers needs. Without it, the keyboard still shows your stickers and
-  explains how to turn it on. The keyboard has no network code and doesn't type text.
+- **Keyboard:** Settings › General › Keyboard › Keyboards › Add New Keyboard › **Stickerize**. Switch with the globe.
+  Browsing and typing work with Full Access off. To copy images, turn on **Allow Full Access** for Stickerize.
+  A lock appears when copy is unavailable. The keyboard does not use the network.
+- **Suggestions:** the app's Keyboard setup lets you turn off **Suggest as I type**. When enabled (the default),
+  the grid uses nearby text before the cursor to match stickers on the device.
+  See the [privacy policy](stickerize/App/PrivacyPolicy.txt).
 - **WhatsApp / Telegram:** in the app, tap Select, pick stickers, then Add to… › WhatsApp or Telegram.
 
 ## The command-line tool
@@ -258,10 +281,12 @@ swift run -c release stickerize signal-pack ~/Downloads/表情包.zip --output ~
   the old apps keep their stickers until you delete them.
 - In the simulator, background removal is unavailable (the editor says so and uses the whole image). Test it on a device.
 - Declaring the media context means the iMessage app lives in the Stickers drawer rather than the Messages app list.
-- The keyboard is a sticker picker with no typing keys. App Review guideline 4.4.1 asks keyboards to provide typed
-  input, so expect to explain this in review notes. The typing layout is in the git history if review insists.
+- Check both keyboard permission states on a device before submission. For the standard keyboard, verify
+  ABC, numbers, symbols, delete, space, return, the globe and switching back to stickers. Verify image copy
+  and paste with Full Access on. The personal Debug setting is for local use only.
 - Searching in the iMessage app (especially from the emoji keyboard of other apps), the folder list in both
   extensions and the keyboard's typed-word matches have been checked by building and by tests of the matching, not
   on a device or in Messages. The app's folder screens and ZIP folders were checked in the simulator.
-- WhatsApp and Telegram import, the keyboard's Full Access behaviour and how other apps treat pasted stickers have been
-  checked against each project's source and docs, not on a device. See [`stickerize/REVIEW.md`](stickerize/REVIEW.md) for what was verified and how.
+- The iPhone simulator checks include typing with Full Access off. Real-device testing is still needed for
+  copying with Full Access, receiving apps, WhatsApp and Telegram. [The original review](stickerize/REVIEW.md)
+  predates these keyboard and batch-import changes.

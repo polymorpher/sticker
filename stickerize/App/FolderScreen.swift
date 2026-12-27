@@ -19,6 +19,10 @@ struct FolderScreen: View {
     let actions: Actions
 
     @Environment(LibraryModel.self) private var library
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var coverWidth: CGFloat = 132
+    @State private var showsAllFolders = false
+    @State private var newestFirst = false
     @State private var isSelecting = false
     @State private var selection = Set<UUID>()
     @State private var exportTarget: StickerActions.Messenger?
@@ -77,7 +81,9 @@ struct FolderScreen: View {
         }
         .onChange(of: library.library) { _, _ in
             // Stickers deleted or moved elsewhere (by this screen or another process) leave the selection.
-            selection.formIntersection(levelStickers.map(\.id))
+            guard isSelecting else { return }
+            if levelStickers.isEmpty { endSelection() }
+            else { selection.formIntersection(levelStickers.map(\.id)) }
         }
         .sheet(item: $exportTarget, onDismiss: library.presentMessageAgain) { messenger in
             ExportView(messenger: messenger, stickers: levelStickers.filter { selection.contains($0.id) },
@@ -130,10 +136,11 @@ struct FolderScreen: View {
                     StorageWarning()
                         .padding(.horizontal)
                 }
-                if !subfolders.isEmpty {
-                    folderGrid(subfolders)
+                let children = subfolders
+                if !children.isEmpty {
+                    folderSection(children)
                 }
-                stickerGrid(levelStickers)
+                stickerSection
             }
         }
     }
@@ -147,22 +154,114 @@ struct FolderScreen: View {
         } else {
             ScrollView {
                 if !folders.isEmpty {
-                    folderGrid(folders, showsLocation: true)
+                    folderSection(folders, showsLocation: true)
                 }
-                stickerGrid(stickers, showsLocation: true)
+                if !stickers.isEmpty {
+                    sectionTitle("Stickers")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding([.horizontal, .top])
+                    stickerGrid(stickers, showsLocation: true)
+                }
             }
         }
     }
 
-    private func folderGrid(_ folders: [StickerFolder], showsLocation: Bool = false) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 160), spacing: 12, alignment: .top)], spacing: 16) {
-            ForEach(folders) { folder in
-                folderTile(for: folder, showsLocation: showsLocation)
+    private func sectionTitle(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .font(.title3.bold())
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func folderSection(_ folders: [StickerFolder], showsLocation: Bool = false) -> some View {
+        // Keep search results and large type in the vertical reading order. A short shelf leaves the stickers
+        // accessible when a ZIP has hundreds of folders.
+        let useGrid = showsLocation || dynamicTypeSize.isAccessibilitySize
+        let width = min(coverWidth, 200)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                sectionTitle("Folders")
+                Spacer()
+                if !useGrid, folders.count > 1 {
+                    Button {
+                        showsAllFolders.toggle()
+                    } label: {
+                        Text(showsAllFolders ? "Show Less" : "See All")
+                            .font(.subheadline.weight(.medium))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("library.folders.expand")
+                }
+            }
+            .padding(.horizontal)
+            if useGrid || showsAllFolders {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: width), spacing: 12, alignment: .top)], spacing: 16) {
+                    ForEach(folders) { folder in
+                        folderTile(for: folder, showsLocation: showsLocation)
+                    }
+                }
+                .padding(.horizontal)
+            } else {
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: 10) {
+                        ForEach(folders) { folder in
+                            folderTile(for: folder, showsLocation: false)
+                                .frame(width: width)
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .contentMargins(.horizontal, 16, for: .scrollContent)
+                .scrollTargetBehavior(.viewAligned)
+                .scrollIndicators(.hidden)
             }
         }
-        .padding([.horizontal, .top])
+        .padding(.top, 8)
         .disabled(isSelecting)
         .opacity(isSelecting ? 0.4 : 1)
+    }
+
+    @ViewBuilder
+    private var stickerSection: some View {
+        let direct = levelStickers
+        if !direct.isEmpty {
+            HStack {
+                if newestFirst {
+                    sectionTitle("Recently Added")
+                } else if folderID == nil, !subfolders.isEmpty {
+                    sectionTitle("Top Level")
+                } else {
+                    sectionTitle("Stickers")
+                }
+                Spacer()
+                Menu {
+                    Picker("Order", selection: $newestFirst) {
+                        Text("Library Order").tag(false)
+                        Text("Newest First").tag(true)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.headline)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Sticker Order")
+                .accessibilityIdentifier("library.order")
+                .disabled(isSelecting)
+            }
+            .padding(.leading)
+            .padding(.trailing, 6)
+            .padding(.top, 8)
+            stickerGrid(newestFirst ? direct.sorted { $0.createdAt > $1.createdAt } : direct)
+        } else if folderID == nil, !isSelecting, !library.stickers.isEmpty {
+            // An archive may put every item in a folder. Preview the newest here so the import is visible.
+            // Selection, Select All and exports always stay confined to the level the user actually opened.
+            sectionTitle("Recently Added")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding([.horizontal, .top])
+            let recent = library.stickers.sorted { $0.createdAt > $1.createdAt }.prefix(12)
+            stickerGrid(Array(recent), showsLocation: true)
+        }
     }
 
     private func stickerGrid(_ stickers: [Sticker], showsLocation: Bool = false) -> some View {
@@ -171,46 +270,32 @@ struct FolderScreen: View {
                 tile(for: sticker, showsLocation: showsLocation)
             }
         }
-        .padding()
+        .padding(.horizontal)
+        .padding(.top, 6)
+        .padding(.bottom)
     }
 
     private func folderTile(for folder: StickerFolder, showsLocation: Bool) -> some View {
         let count = library.library.count(inTree: folder.id)
-        let cover = library.library.cover(of: folder.id)
         let location = showsLocation ? locationText(for: folder.parentID) : nil
         let countText = count == 1 ? String(localized: "1 sticker") : String(localized: "\(count) stickers")
         return NavigationLink(value: LibraryRoute.folder(folder.id)) {
             VStack(alignment: .leading, spacing: 4) {
-                Color(uiColor: .secondarySystemBackground)
-                    .aspectRatio(1, contentMode: .fit)
-                    .overlay {
-                        if let cover {
-                            StickerThumbnail(sticker: cover, store: library.store).padding(16)
-                        } else {
-                            Image(systemName: "folder").font(.largeTitle).foregroundStyle(.secondary)
-                        }
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        Image(systemName: "folder.fill")
-                            .font(.callout)
-                            .foregroundStyle(Color.accentColor)
-                            .padding(6)
-                            .background(.background, in: Circle())
-                            .padding(6)
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                FolderCover(folder: folder, library: library.library, store: library.store)
+                    .padding(.bottom, 3)
                 Text(folder.name)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
+                    .font(.callout.weight(.semibold))
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
                 Text(location ?? countText)
-                    .font(.caption)
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("library.folder.\(folder.id)")
         .accessibilityLabel(Text(location.map { String(localized: "\(folder.name), folder, in \($0)") }
             ?? String(localized: "\(folder.name), folder, \(countText)")))
         .contextMenu {
@@ -227,16 +312,20 @@ struct FolderScreen: View {
     @ViewBuilder
     private func tile(for sticker: Sticker, showsLocation: Bool) -> some View {
         // A square cell with the sticker fitted inside, so rows line up whatever the sticker's shape.
-        let thumbnail = Color(uiColor: .secondarySystemBackground)
+        let thumbnail = (isSelecting ? Color(uiColor: .secondarySystemBackground) : Color.clear)
             .aspectRatio(1, contentMode: .fit)
-            .overlay { StickerThumbnail(sticker: sticker, store: library.store).padding(8) }
-            .overlay(alignment: .topLeading) {
-                if sticker.isAnimated { AnimatedBadge().padding(6) }
+            .overlay {
+                StickerThumbnail(sticker: sticker, store: library.store)
+                    .padding(5)
+                    .shadow(color: .black.opacity(0.12), radius: 1.5, y: 1)
+            }
+            .overlay(alignment: isSelecting ? .topLeading : .bottomTrailing) {
+                if sticker.isAnimated { AnimatedBadge().padding(3) }
             }
             .clipShape(RoundedRectangle(cornerRadius: 16))
             .contentShape(RoundedRectangle(cornerRadius: 16))
             .accessibilityElement()
-            .accessibilityLabel(Text(sticker.name))
+            .accessibilityLabel(sticker.isAnimated ? Text("\(sticker.name), animated") : Text(sticker.name))
         if isSelecting {
             Button {
                 if selection.contains(sticker.id) { selection.remove(sticker.id) } else { selection.insert(sticker.id) }
@@ -251,6 +340,7 @@ struct FolderScreen: View {
                     }
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("library.sticker.\(sticker.id)")
             .accessibilityAddTraits(selection.contains(sticker.id) ? .isSelected : [])
         } else {
             NavigationLink(value: LibraryRoute.sticker(sticker.id)) {
@@ -264,6 +354,7 @@ struct FolderScreen: View {
                 }
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("library.sticker.\(sticker.id)")
             .contextMenu {
                 Button("Copy", systemImage: "doc.on.doc") {
                     do { try StickerActions.copy(sticker, from: library.store) } catch { library.show("Couldn't Copy", error) }
@@ -273,7 +364,10 @@ struct FolderScreen: View {
                 if showsLocation, sticker.folderID != folderID {
                     Button("Show in Folder", systemImage: "folder") { actions.show(sticker.folderID) }
                 }
-                Button("Move to Front", systemImage: "arrow.up.to.line") { library.moveToFront(sticker) }
+                Button("Move to Front", systemImage: "arrow.up.to.line") {
+                    library.moveToFront(sticker)
+                    newestFirst = false
+                }
                 Divider()
                 Button("Delete", systemImage: "trash", role: .destructive) { library.delete([sticker.id]) }
             }
@@ -373,13 +467,20 @@ struct FolderScreen: View {
         } else {
             if folderID == nil {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("How to Use", systemImage: "questionmark.circle") { actions.showSetup() }
+                    Button("How to Use", systemImage: "keyboard") { actions.showSetup() }
                 }
             }
             if !levelStickers.isEmpty, !isSearching {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Select") { isSelecting = true }
                 }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                PasteButton(supportedContentTypes: ImageImport.supportedTypes) { providers in
+                    Task { await library.importProviders(providers, into: folderID) }
+                }
+                .labelStyle(.iconOnly)
+                .disabled(library.isBusy)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("Add", systemImage: "plus") {
@@ -393,13 +494,8 @@ struct FolderScreen: View {
                         naming = .newFolder
                     }
                 }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                PasteButton(supportedContentTypes: ImageImport.supportedTypes) { providers in
-                    Task { await library.importProviders(providers, into: folderID) }
-                }
-                .labelStyle(.iconOnly)
-                .disabled(library.isBusy)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.circle)
             }
         }
     }

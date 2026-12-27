@@ -177,6 +177,10 @@ public enum AnimatedStickerEncoder {
     static let comfortableLongestSide = 420.0
     static let smoothFramesPerSecond = 8.0
 
+    /// Separate from the input decode budget. A tiny source frame may grow to a 300×300 RGBA canvas.
+    /// This bounds the live rendered pixels per attempt, excluding the original frames and ImageIO buffers.
+    private static let renderBudget = 32 * 1024 * 1024
+
     public static func encode(_ animation: AnimatedFrames, canvas: StickerCanvas = .messages) throws -> EncodedSticker {
         guard let first = animation.frames.first else { throw StickerEncodingError.invalidImage }
         let longest = Double(animation.frames.map { max($0.width, $0.height) }.max() ?? max(first.width, first.height))
@@ -189,9 +193,31 @@ public enum AnimatedStickerEncoder {
             let contentHeight = max(1, Int((Double(first.height) * scale).rounded()))
             let width = max(contentWidth, canvas.minPixelDimension)
             let height = max(contentHeight, canvas.minPixelDimension)
-            let rendered = try render(current.frames, contentWidth: contentWidth, contentHeight: contentHeight,
-                                      canvasWidth: width, canvasHeight: height)
-            let data = try gifData(frames: rendered, delays: current.delays, loopCount: current.loopCount)
+            try Task.checkCancellation()
+            // Drain the previous attempt before a size retry. Use the actual row stride including alignment.
+            let data: Data = try autoreleasepool {
+                let minimumFrames = min(2, current.frames.count)
+                guard width <= renderBudget / height / 4 / minimumFrames,
+                      let context = ImageOps.makeRGBAContext(width: width, height: height),
+                      context.bytesPerRow > 0 else { throw StickerEncodingError.invalidImage }
+                let capacity = renderBudget / context.bytesPerRow / height
+                guard capacity >= minimumFrames else { throw StickerEncodingError.invalidImage }
+                if current.frames.count > capacity {
+                    let step = 1 + (current.frames.count - 1) / capacity
+                    current = current.keepingEvery(step)
+                }
+                context.interpolationQuality = .high
+                let rendered = try current.frames.map { frame in
+                    try Task.checkCancellation()
+                    // makeImage snapshots the bitmap. Clear the reusable canvas to avoid ghosting through alpha.
+                    context.clear(CGRect(x: 0, y: 0, width: width, height: height))
+                    context.draw(frame, in: CGRect(x: (width - contentWidth) / 2, y: (height - contentHeight) / 2,
+                                                   width: contentWidth, height: contentHeight))
+                    guard let image = context.makeImage() else { throw StickerEncodingError.encodeFailed }
+                    return image
+                }
+                return try gifData(frames: rendered, delays: current.delays, loopCount: current.loopCount)
+            }
             if data.count <= canvas.maxBytes {
                 return EncodedSticker(data: data, format: .gif, pixelWidth: width, pixelHeight: height)
             }
@@ -231,42 +257,5 @@ public enum AnimatedStickerEncoder {
         }
         guard CGImageDestinationFinalize(destination) else { throw StickerEncodingError.encodeFailed }
         return data as Data
-    }
-
-    /// Writes an animated PNG (APNG). Signal Desktop sticker packs accept APNG, not GIF.
-    public static func apngData(frames: [CGImage], delays: [Double], loopCount: Int) throws -> Data {
-        guard !frames.isEmpty, frames.count == delays.count else { throw StickerEncodingError.invalidImage }
-        let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, frames.count, nil) else {
-            throw StickerEncodingError.encodeFailed
-        }
-        CGImageDestinationSetProperties(destination, [
-            kCGImagePropertyPNGDictionary: [kCGImagePropertyAPNGLoopCount: loopCount],
-        ] as CFDictionary)
-        for (frame, delay) in zip(frames, delays) {
-            CGImageDestinationAddImage(destination, frame, [
-                kCGImagePropertyPNGDictionary: [
-                    kCGImagePropertyAPNGDelayTime: delay,
-                    kCGImagePropertyAPNGUnclampedDelayTime: delay,
-                ],
-            ] as CFDictionary)
-        }
-        guard CGImageDestinationFinalize(destination) else { throw StickerEncodingError.encodeFailed }
-        return data as Data
-    }
-
-    /// Draws each frame scaled to `contentWidth`×`contentHeight` and centred on a transparent canvas.
-    public static func render(_ frames: [CGImage], contentWidth: Int, contentHeight: Int,
-                              canvasWidth: Int, canvasHeight: Int) throws -> [CGImage] {
-        try frames.map { frame in
-            guard let context = ImageOps.makeRGBAContext(width: canvasWidth, height: canvasHeight) else {
-                throw StickerEncodingError.encodeFailed
-            }
-            context.interpolationQuality = .high
-            context.draw(frame, in: CGRect(x: (canvasWidth - contentWidth) / 2, y: (canvasHeight - contentHeight) / 2,
-                                           width: contentWidth, height: contentHeight))
-            guard let image = context.makeImage() else { throw StickerEncodingError.encodeFailed }
-            return image
-        }
     }
 }

@@ -73,6 +73,24 @@ enum ImageImport {
         var tooManyFiles = false
         /// Items that couldn't be copied or unpacked, with why (a full disk), in words to show.
         var unpackProblems: [(reason: String, item: String?)] = []
+        /// A short list for the review sheet. The counts above include every skipped entry, even across archives.
+        private static let detailLimit = 6
+        private(set) var skippedEntries: [String] = []
+
+        mutating func skipEntry(_ path: String, in archive: String?, reason: String, exceedsLimit: Bool = false) {
+            if exceedsLimit { overLimit += 1 } else { failures += 1 }
+            guard skippedEntries.count < Self.detailLimit else { return }
+            let file = Self.displayText(archive.map { $0 + "/" + path } ?? path)
+            skippedEntries.append(String(localized: "“\(file)” — \(Self.displayText(reason))"))
+        }
+
+        /// Keep each entry on one line even if its name includes Unicode paragraph separators or direction marks.
+        private static func displayText(_ text: String) -> String {
+            let scalars = ImageFinder.displayPath(text).unicodeScalars.map { scalar -> Unicode.Scalar in
+                scalar.properties.isBidiControl || CharacterSet.newlines.contains(scalar) ? "\u{FFFD}" : scalar
+            }
+            return String(String.UnicodeScalarView(scalars))
+        }
 
         mutating func add(_ other: Loaded) {
             images += other.images
@@ -85,6 +103,7 @@ enum ImageImport {
             leftOutAtByteLimit += other.leftOutAtByteLimit
             tooManyFiles = tooManyFiles || other.tooManyFiles
             unpackProblems += other.unpackProblems
+            skippedEntries += other.skippedEntries.prefix(Self.detailLimit - skippedEntries.count)
         }
 
         /// Counts what loading one item (named `item`, if it has a name) threw: a limit or a failure to copy or unpack
@@ -180,11 +199,13 @@ enum ImageImport {
             // Named by the picked archive too, as several may be.
             throw ImageFinder.FinderError.cannotUnpack(path: name.map { $0 + "/" + path } ?? path, reason: reason)
         }
-        var loaded = Loaded(failures: found.skipped.filter { !$0.exceedsLimit }.count,
-                            overLimit: found.skipped.filter(\.exceedsLimit).count, reachedLimit: found.reachedImageLimit,
+        var loaded = Loaded(reachedLimit: found.reachedImageLimit,
                             unpackedBytes: found.unpackedBytes, archiveEntries: found.archiveEntries,
                             leftOutAtByteLimit: found.leftOutAtByteLimit,
                             firstLeftOut: found.firstLeftOutAtByteLimit.map { first in name.map { $0 + "/" + first } ?? first })
+        for skipped in found.skipped {
+            loaded.skipEntry(skipped.path, in: name, reason: skipped.reason, exceedsLimit: skipped.exceedsLimit)
+        }
         let folders = ImportFolders.paths(rootName: name, entries: found.images.map(\.path),
                                           complete: !found.reachedImageLimit && found.leftOutAtByteLimit == 0)
         for (item, folderPath) in zip(found.images, folders) {
@@ -193,7 +214,7 @@ enum ImageImport {
                 imported.folderPath = folderPath
                 loaded.images.append(imported)
             } catch {
-                loaded.failures += 1
+                loaded.skipEntry(item.path, in: name, reason: error.localizedDescription)
             }
         }
         guard !loaded.images.isEmpty || loaded.failures > 0 || loaded.overLimit > 0 || loaded.reachedLimit || loaded.leftOutAtByteLimit > 0 else {

@@ -1,3 +1,4 @@
+#if os(macOS)
 import CoreGraphics
 import Foundation
 import StickerizeKit
@@ -134,3 +135,4 @@ enum SignalAnimatedEncoder {
         return Attempt(data: data, canvas: canvas, contentLongest: max(contentWidth, contentHeight), lossless: encoded.lossless)
     }
 }
+#endif

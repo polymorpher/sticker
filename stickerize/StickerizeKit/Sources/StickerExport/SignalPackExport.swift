@@ -1,3 +1,4 @@
+#if os(macOS)
 import CoreGraphics
 import Foundation
 import StickerizeKit
@@ -557,3 +558,4 @@ public enum SignalPackError: LocalizedError, Equatable {
         }
     }
 }
+#endif

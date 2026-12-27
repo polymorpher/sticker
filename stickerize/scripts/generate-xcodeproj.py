@@ -149,7 +149,7 @@ project_debug = dict(project_common, **{
     "GCC_PREPROCESSOR_DEFINITIONS": ["DEBUG=1", "$(inherited)"],
     "MTL_ENABLE_DEBUG_INFO": "INCLUDE_SOURCE",
     "ONLY_ACTIVE_ARCH": "YES",
-    "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "DEBUG $(inherited)",
+    "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "DEBUG $(inherited) $(STICKERIZE_MODE_$(STICKERIZE_PICKER_ONLY))",
     "SWIFT_OPTIMIZATION_LEVEL": "-Onone",
 })
 project_release = dict(project_common, **{

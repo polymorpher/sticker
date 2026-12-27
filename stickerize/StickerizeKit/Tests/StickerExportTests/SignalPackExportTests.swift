@@ -1,3 +1,4 @@
+#if os(macOS)
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -791,3 +792,4 @@ private struct PNGFile {
         }
     }
 }
+#endif

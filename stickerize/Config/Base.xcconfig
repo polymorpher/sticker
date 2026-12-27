@@ -25,4 +25,10 @@ SWIFT_VERSION = 6.0
 ENABLE_USER_SCRIPT_SANDBOXING = YES
 LOCALIZATION_PREFERS_STRING_CATALOGS = YES
 
+// For a personal Debug build add STICKERIZE_PICKER_ONLY = YES in Local.xcconfig.
+// Only the Debug configuration expands this into a Swift compilation condition.
+STICKERIZE_PICKER_ONLY = NO
+STICKERIZE_MODE_YES = STICKERIZE_PICKER_ONLY
+STICKERIZE_MODE_NO =
+
 #include? "Local.xcconfig"
