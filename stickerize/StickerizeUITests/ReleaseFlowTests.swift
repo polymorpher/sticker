@@ -85,6 +85,41 @@ final class ReleaseFlowTests: XCTestCase {
         capture("Privacy policy")
     }
 
+    /// The fixture comes from move-library.py --export-zip. Its only assets are a synthetic PNG and a GIF.
+    func testCollectionTransfer() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let zip = root.appendingPathComponent("samples/legacy-collection.zip").path
+        let sticker = "library.sticker.00000000-0000-4000-8000-00000000000A"
+        let folder = "library.folder.00000000-0000-4000-8000-00000000000C"
+        start("-StickerizeDebugReset", "YES", "-StickerizeDebugImport", zip)
+        XCTAssertTrue(find("collection.confirm").waitForExistence(timeout: 10))
+        capture("Preview the collection")
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(find("collection.confirm").waitForNonExistence(timeout: 4))
+        XCTAssertFalse(find(sticker).exists)
+        app.terminate()
+
+        start("-StickerizeDebugImport", zip)
+        press("collection.confirm")
+        XCTAssertTrue(app.staticTexts["Collection Imported"].waitForExistence(timeout: 6))
+        press("collection.done")
+        XCTAssertTrue(find(sticker).waitForExistence(timeout: 5))
+        XCTAssertTrue(find(folder).exists)
+        app.terminate()
+
+        start("-StickerizeDebugImport", zip)
+        press("collection.confirm")
+        XCTAssertTrue(app.staticTexts["Nothing New to Import"].waitForExistence(timeout: 6))
+        capture("Unchanged on repeat import")
+        press("collection.done")
+        XCTAssertTrue(find(sticker).waitForExistence(timeout: 5))
+        press("library.add")
+        press("collection.export")
+        let file = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Stickerize-'")).firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 10))
+        capture("Share the ZIP")
+    }
+
     func testWholeImageBatch() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let sources = ["test.jpg", "test2.jpg", "test3.jpg"].map { root.appendingPathComponent("samples/" + $0).path }

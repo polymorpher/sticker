@@ -57,8 +57,8 @@ struct LibraryView: View {
                 }
         }
         .overlay {
-            if library.isImporting {
-                ProgressView("Opening…")
+            if library.isImporting || library.isExporting {
+                ProgressView(library.isExporting ? "Preparing ZIP…" : "Opening…")
                     .padding()
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
             }
@@ -96,6 +96,12 @@ struct LibraryView: View {
             let folder = currentFolder
             Task { await library.importProviders(providers, into: folder) }
             return true
+        }
+        .sheet(item: $library.export) { export in
+            CollectionShareSheet(export: export)
+        }
+        .sheet(item: $library.collection, onDismiss: library.presentMessageAgain) { collection in
+            CollectionImportView(collection: collection)
         }
         .sheet(item: $library.editorBatch) { batch in
             Group {

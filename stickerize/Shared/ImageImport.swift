@@ -55,6 +55,9 @@ enum ImageImport {
     /// What an import brought in.
     struct Loaded: Sendable {
         var images: [ImportedImage] = []
+        /// Native collections keep their own metadata and are never turned into loose photos.
+        var collection: StickerCollection?
+        var collectionError: String?
         /// Items that couldn't be used, counted per image for ZIP archives (damaged, password-protected, unreadable).
         var failures = 0
         /// Files in ZIP archives skipped for a limit: larger than one file may be, or nested too deep.
@@ -93,6 +96,8 @@ enum ImageImport {
         }
 
         mutating func add(_ other: Loaded) {
+            collection = collection ?? other.collection
+            collectionError = collectionError ?? other.collectionError
             images += other.images
             failures += other.failures
             overLimit += other.overLimit
@@ -191,6 +196,11 @@ enum ImageImport {
     /// folder, and says where files were left out.
     static func images(inArchive archive: URL, named name: String?, maxPixelSize: Int, limits: ImageFinder.Limits) throws -> Loaded {
         defer { try? FileManager.default.removeItem(at: archive) }
+        do {
+            if let collection = try StickerCollection.open(archive, stagingIn: temporaryDirectory) { return Loaded(collection: collection) }
+        } catch {
+            return Loaded(collectionError: error.localizedDescription)
+        }
         try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
         let found: ImageFinder.Result
         do {

@@ -51,6 +51,7 @@ struct SetupGuideView: View {
                         StorageWarning()
                     }
                     LabeledContent("Stickers", value: "\(library.stickers.count)")
+                    LabeledContent("Folders", value: "\(library.library.folders.count)")
                 }
             }
             .navigationTitle("Keyboard setup")
@@ -138,6 +139,15 @@ struct SetupGuideView: View {
 
     private var sharing: some View {
         List {
+            Section {
+                Step(number: 1, text: "At the top of your library, tap + › Export Collection. Save the ZIP to Files or send it with AirDrop.")
+                Step(number: 2, text: "In Stickerize, tap + › Files or Choose Files, pick the ZIP and confirm Import Collection.")
+            } header: {
+                Label("Share or Back Up Your Collection", systemImage: "doc.zipper")
+            } footer: {
+                Text("Anyone with the ZIP can read all your stickers, names and folders. Importing skips duplicates and keeps existing edits.")
+            }
+
             Section {
                 Step(number: 1, text: "In any app, open the emoji keyboard and tap Stickers. Stickerize has its own tab there.")
                 Step(number: 2, text: "In Messages, tap + and choose Stickers, then Stickerize. Tap a sticker to add it, or touch and hold to peel it onto a message.")

@@ -44,6 +44,8 @@ public final class ZipArchive {
         /// more than 255 characters (the most any file system allows a file name). A hostile archive; `path` may then be
         /// cut short.
         public let hasOverlongName: Bool
+        /// The original name was absolute or could escape a relative path, before normalization.
+        let hadUnsafePath: Bool
         let method: UInt16
         let crc32: UInt32
         let compressedSize: UInt64
@@ -300,13 +302,17 @@ public final class ZipArchive {
             let unixMode = (host == 3 || host == 19) ? (externalAttributes >> 16) & 0o170000 : 0
             let isDirectory = decoded.hasSuffix("/") || unixMode == 0o040000
                 || (host == 0 && externalAttributes & 0x10 != 0 && uncompressedSize == 0)
-            let components = decoded.split(separator: "/").filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+            let parts = decoded.split(separator: "/")
+            let unsafePath = decoded.hasPrefix("/") || decoded.contains("\\") || decoded.contains("\0")
+                || parts.contains("..") || parts.first?.dropFirst().first == ":"
+            let components = parts.filter { $0 != "." && $0 != ".." }
             let path = components.joined(separator: "/")
             let overlong = name.bytes.count > ZipArchive.maxNameBytes || (name.unicodePath?.utf8.count ?? 0) > ZipArchive.maxNameBytes
                 || components.contains { $0.utf16.count > ZipArchive.maxComponentLength }
             return Entry(path: path, uncompressedSize: uncompressedSize, isDirectory: isDirectory,
                          isSymbolicLink: unixMode == 0o120000, isEncrypted: flags & 0x41 != 0, hasOverlongName: overlong,
-                         method: method, crc32: crc32, compressedSize: compressedSize, localHeaderOffset: localHeaderOffset)
+                         hadUnsafePath: unsafePath, method: method, crc32: crc32, compressedSize: compressedSize,
+                         localHeaderOffset: localHeaderOffset)
         }
     }
 

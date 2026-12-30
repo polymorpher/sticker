@@ -493,7 +493,16 @@ struct FolderScreen: View {
                         nameText = ""
                         naming = .newFolder
                     }
+                    if folderID == nil, !library.stickers.isEmpty || !library.library.folders.isEmpty {
+                        Divider()
+                        Button("Export Collection", systemImage: "square.and.arrow.up") {
+                            Task { await library.exportCollection() }
+                        }
+                        .accessibilityIdentifier("collection.export")
+                        .disabled(library.isBusy)
+                    }
                 }
+                .accessibilityIdentifier("library.add")
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.circle)
             }

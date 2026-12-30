@@ -14,6 +14,9 @@ final class LibraryModel {
     /// Images being edited; non-empty presents the editor.
     var editorBatch: EditorBatch?
     var isImporting = false
+    var collection: StickerCollection?
+    var export: CollectionExport?
+    var isExporting = false
     var message: UserMessage?
     /// Set by the `stickerize://import` link (from the iMessage app) to open the photo picker for a folder.
     var photoPickerRequest: ImportRequest?
@@ -91,7 +94,7 @@ final class LibraryModel {
 
     /// True while an import is loading or the editor is open; import controls are disabled meanwhile, so a second
     /// batch can't replace one being edited.
-    var isBusy: Bool { isImporting || editorBatch != nil }
+    var isBusy: Bool { isImporting || isExporting || editorBatch != nil || collection != nil || export != nil }
 
     /// Photos arrive as temporary file copies (see `ImportedFile`). Loading can take a while for iCloud originals,
     /// so the progress overlay is up from the first item, and items that fail to load are counted.
@@ -153,7 +156,7 @@ final class LibraryModel {
         }
         isImporting = true
         defer { isImporting = false }
-        finishImport(await ImageImport.images(from: supported), into: folder)
+        finishImport(await ImageImport.images(from: supported), count: supported.count, into: folder)
     }
 
     /// `load` gives the images for one picked item (several for a ZIP archive), within the limits given: what's left
@@ -181,10 +184,22 @@ final class LibraryModel {
                 loaded.add(error, item: itemName(index))
             }
         }
-        finishImport(loaded, into: folder, archiveName: archiveName)
+        finishImport(loaded, count: count, into: folder, archiveName: archiveName)
     }
 
-    private func finishImport(_ loaded: ImageImport.Loaded, into folder: UUID?, archiveName: String? = nil) {
+    private func finishImport(_ loaded: ImageImport.Loaded, count: Int, into folder: UUID?, archiveName: String? = nil) {
+        if loaded.collection != nil || loaded.collectionError != nil {
+            ImageImport.discard(loaded.images)
+            if count != 1 {
+                message = UserMessage(title: String(localized: "Open One Collection at a Time"),
+                                      body: String(localized: "Choose the collection ZIP by itself. Nothing was imported."))
+            } else if let error = loaded.collectionError {
+                message = UserMessage(title: String(localized: "Couldn’t Open ZIP"), body: error)
+            } else {
+                collection = loaded.collection
+            }
+            return
+        }
         var notes: [String] = []
         if loaded.reachedLimit {
             notes.append(String(localized: "Only the first \(ImageImport.maxImagesPerImport) images were opened. Import the rest separately."))
@@ -289,6 +304,10 @@ final class LibraryModel {
 
     /// `stickerize://import`, optionally with `?folder=<id>` (the folder the iMessage app is showing).
     func handle(_ url: URL) {
+        if url.isFileURL, url.pathExtension.lowercased() == "zip" {
+            Task { await importFiles([url], into: nil) }
+            return
+        }
         guard let scheme = Bundle.main.object(forInfoDictionaryKey: "StickerizeImportScheme") as? String,
               !scheme.isEmpty, url.scheme == scheme, url.host() == "import" else { return }
         let folder = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?

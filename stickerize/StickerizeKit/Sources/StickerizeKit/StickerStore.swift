@@ -602,31 +602,72 @@ public final class StickerStore: Sendable {
         StickerChangeObserver(name: changeNotificationName, handler: handler)
     }
 
+    /// The coordinated read keeps the manifest and its immutable images together. Never silently
+    /// omit missing files from a backup, even though the library grid hides them.
+    public func exportCollection(to archive: URL) throws {
+        var result: Result<Void, Error>?
+        var coordinationError: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: manifestURL, options: [], error: &coordinationError) { url in
+            result = Result {
+                let manifest = try manifestForTransfer(at: url)
+                try CollectionArchive.write(manifest: manifest, from: directory, to: archive)
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw CocoaError(.fileReadUnknown) }
+        try result.get()
+    }
+
+    private func manifestForTransfer(at url: URL) throws -> StickerManifest {
+        do {
+            let manifest = try CollectionArchive.decodeManifest(Data(contentsOf: url))
+            guard manifest == manifest.normalized() else { throw CocoaError(.fileReadCorruptFile) }
+            return manifest
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return rebuildManifest()
+        }
+    }
+
     // MARK: Private
+
+    private func mutate(_ body: (inout StickerManifest) throws -> Void) throws {
+        try updateManifest(isTransfer: false) { manifest, _ in try body(&manifest) }
+    }
 
     /// A coordinated read-modify-write of the manifest (coordination serializes writers across processes), then a
     /// change notification.
-    private func mutate(_ body: (inout StickerManifest) throws -> Void) throws {
+    func updateManifest(isTransfer: Bool, _ body: (inout StickerManifest, inout [URL]) throws -> Void) throws {
         try createDirectoryIfNeeded()
         var result: Result<Void, Error> = .success(())
         var coordinationError: NSError?
+        var didWrite = false
         NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: manifestURL, options: [], error: &coordinationError) { url in
             result = Result {
-                var manifest = try loadManifest(at: url, repairing: true)
+                // Undo copies before releasing the writer lock if the body or the atomic save fails.
+                var copied: [URL] = []
+                defer {
+                    if !didWrite {
+                        for file in copied { try? FileManager.default.removeItem(at: file) }
+                    }
+                }
+                var manifest = try isTransfer ? manifestForTransfer(at: url) : loadManifest(at: url, repairing: true)
                 // Written by a newer build: rewriting it with this build's types would drop what that build added.
                 guard manifest.version <= StickerManifest.currentVersion else { throw StickerStoreError.manifestFromNewerVersion }
-                try body(&manifest)
+                let original = isTransfer ? manifest : nil
+                try body(&manifest, &copied)
+                if copied.isEmpty && manifest == original { return }
                 manifest.version = StickerManifest.currentVersion
                 assert(manifest == manifest.normalized(), "a store operation left the manifest inconsistent")
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.sortedKeys]
                 encoder.dateEncodingStrategy = .iso8601
                 try encoder.encode(manifest).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                didWrite = true
             }
         }
         if let coordinationError { throw coordinationError }
         try result.get()
-        StickerChangeObserver.post(name: changeNotificationName)
+        if didWrite { StickerChangeObserver.post(name: changeNotificationName) }
     }
 
     /// Reads the manifest, normalized. A missing one is rebuilt from the image files on disk, so a bad write can never

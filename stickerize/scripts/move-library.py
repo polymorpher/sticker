@@ -8,6 +8,12 @@ from before that kept it at the group's top level: first install a build of this
 bundle ID and DEVELOPMENT_TEAM, set in Config/Local.xcconfig, so its data stays) and open it once to move the library.
 Then, with the phone connected to this Mac:
 
+    scripts/move-library.py --export-zip    # read old libraries for TestFlight; never writes to the phone
+    # Or work entirely offline from an existing --backup-only backup:
+    scripts/move-library.py --export-zip --add-library "<backup>/<its App Group>/Stickers"
+
+The other modes below are for migrating between builds installed from this Mac:
+
     scripts/move-library.py --backup-only   # copies every Stickerize library to this Mac and lists the apps
     # install the new build from this Mac, then:
     scripts/move-library.py --dry-run       # back up and merge on this Mac only; nothing on the phone is written
@@ -31,6 +37,7 @@ paired and unlocked. A simulator works too (`--device <its UDID>`), for trying t
 
 import argparse
 import datetime
+import functools
 import json
 import os
 import pathlib
@@ -39,6 +46,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 KIT = ROOT / "StickerizeKit"
@@ -46,6 +54,7 @@ IMAGE_SUFFIXES = (".png", ".gif")
 # Where the app keeps its library in an App Group (StickerStore.libraryDirectory): devicectl may only reach the Library,
 # Documents and SystemData folders of a container. Builds before kept it at the top level, which devicectl refuses.
 LIBRARY_PATH = "Library/Application Support/Stickers"
+BETA_ID = "country.stickerize.ios.beta"
 # The files of a library, as named in the app's Stickers folder.
 LIBRARY_FILE = re.compile(r"manifest\.json|[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}\.(png|gif)", re.I)
 FILE_LIKE = re.compile(r"\.(png|gif|jpe?g|heic|webp|json|plist)$", re.I)
@@ -141,9 +150,17 @@ class Device:
         # What devicectl listed for each group, kept in the backup folder to look at if something's off.
         self.listings = {}
 
-    def _copy_from(self, group, source, destination):
-        devicectl("device", "copy", "from", "--device", self.identifier, "--domain-type", "appGroupDataContainer",
+    def _copy_from(self, group, source, destination, domain="appGroupDataContainer"):
+        devicectl("device", "copy", "from", "--device", self.identifier, "--domain-type", domain,
                   "--domain-identifier", group, "--source", source, "--destination", str(destination))
+
+    def read_for_export(self, domain, identifier, name):
+        # Read only manifest.json or an exact filename from that manifest, never a container listing or a directory.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / name
+            self._copy_from(identifier, f"{LIBRARY_PATH}/{name}", path, domain)
+            # Some versions of devicectl put the file in a folder named for the destination.
+            return read_local(path if path.is_dir() else path.parent, name)
 
     def _list(self, group, *options):
         return devicectl("device", "info", "files", "--device", self.identifier, "--domain-type", "appGroupDataContainer",
@@ -308,6 +325,145 @@ def backup(device, group, backups):
     return folder
 
 
+def read_local(folder, name):
+    path = folder / name
+    if folder.is_symlink() or path.is_symlink() or not path.is_file():
+        raise Failure(f"Missing file or symbolic link: {path}")
+    limit = 16 * 1024 * 1024 if name == "manifest.json" else 500_000
+    with path.open("rb") as file:
+        data = file.read(limit + 1)
+    if not data or len(data) > limit:
+        raise Failure(f"{name} is empty or exceeds the collection import limit of {limit} bytes")
+    return data
+
+
+def export_sources(args):
+    """Pairs of source labels and single-file readers. A backup-only export never needs Xcode or a phone."""
+    if args.add_library:
+        for folder in args.add_library:
+            yield str(folder), functools.partial(read_local, folder)
+        return
+
+    device = pick_device(args.device)
+    print(f"Device: {device.name}")
+    apps = devicectl("device", "info", "apps", "--device", device.identifier, "--include-app-group-identifiers").get("apps", [])
+    if args.sources:
+        missing = set(args.sources) - {a.get("bundleIdentifier") for a in apps}
+        if missing:
+            raise Failure("Not installed: " + ", ".join(sorted(missing)))
+        if BETA_ID in args.sources:
+            raise Failure("--export-zip reads legacy builds only. Choose the original build with --from.")
+    seen = set()
+    for app in apps:
+        bundle = app.get("bundleIdentifier", "")
+        if not bundle or bundle == BETA_ID:
+            continue
+        if args.sources:
+            if bundle not in args.sources:
+                continue
+        elif not bundle.lower().endswith(".stickerize") and (app.get("name") or "").strip().lower() != "stickerize":
+            continue
+        if not app.get("containerAccessible", True):
+            if args.sources:
+                raise Failure(f"Can't read {bundle}. Use the Mac that installed it and check its profile.")
+            print(f"Skipping {bundle}: data inaccessible. Use the Mac that installed it and check its profile.", file=sys.stderr)
+            continue
+        groups = app.get("appGroupIdentifiers") or []
+        # A build signed without an App Group stores the library in its private Application Support directory.
+        domain = "appGroupDataContainer" if groups else "appDataContainer"
+        for identifier in groups or [bundle]:
+            if identifier == f"group.{BETA_ID}" or (domain, identifier) in seen:
+                continue
+            seen.add((domain, identifier))
+            if isinstance(device, Simulator):
+                if groups:
+                    device.note_app(bundle)
+                    container = device.groups.get(identifier)
+                else:
+                    result = run(["xcrun", "simctl", "get_app_container", device.identifier, bundle, "data"])
+                    container = pathlib.Path(result.stdout.strip()) if not result.returncode and result.stdout.strip() else None
+                if not container:
+                    raise Failure(f"Can't locate simulator container {identifier}")
+                yield identifier, functools.partial(read_local, container / LIBRARY_PATH)
+            else:
+                yield identifier, functools.partial(device.read_for_export, domain, identifier)
+
+
+def export_collection(read, destination):
+    """Package the original ISO 8601 manifest and image bytes. Never flatten, rename or repair the source."""
+    raw = read("manifest.json")
+    manifest = json.loads(raw)
+    if not isinstance(manifest, dict) or manifest.get("version", 1) not in (1, 2):
+        raise Failure("Unsupported Stickerize manifest version")
+    stickers, folders = manifest.get("stickers"), manifest.get("folders", [])
+    if not isinstance(stickers, list) or not isinstance(folders, list):
+        raise Failure("Invalid Stickerize manifest")
+    if not stickers and not folders:
+        raise Failure("The library is empty")
+    if max(len(stickers), len(folders)) > 10_000:
+        raise Failure("Library exceeds the collection limit of 10,000 stickers or folders")
+    seen = set()
+    total = 0
+    # Keep incomplete archives private and publish only after rechecking the source manifest.
+    with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+        pending = pathlib.Path(tmp) / destination.name
+        with zipfile.ZipFile(pending, "x") as archive:
+            archive.writestr("manifest.json", raw)
+            for index, sticker in enumerate(stickers, 1):
+                if not isinstance(sticker, dict) or not isinstance(sticker.get("id"), str):
+                    raise Failure(f"Invalid sticker #{index}")
+                identifier = sticker["id"].upper()
+                extension = sticker.get("format", "png")
+                name = f"{identifier}.{extension}"
+                if extension not in ("png", "gif") or not LIBRARY_FILE.fullmatch(name) or identifier in seen:
+                    raise Failure(f"Invalid or duplicate sticker #{index}")
+                seen.add(identifier)
+                data = read(name)
+                if len(data) != sticker.get("byteCount"):
+                    raise Failure(f"The size of {name} doesn't match manifest.json")
+                signatures = (b"\x89PNG\r\n\x1a\n",) if extension == "png" else (b"GIF87a", b"GIF89a")
+                if not data.startswith(signatures):
+                    raise Failure(f"{name} doesn't contain the declared image format")
+                total += len(data)
+                if total > 2 * 1024**3:
+                    raise Failure("Image data exceeds the 2 GiB collection limit")
+                archive.writestr(name, data)
+                if index % 50 == 0:
+                    print(f"    {index} of {len(stickers)} stickers")
+        if read("manifest.json") != raw:
+            raise Failure("The library changed during export. Close Stickerize and try again.")
+        pending.chmod(0o600)
+        pending.rename(destination)
+    return len(stickers), len(folders)
+
+
+def export_zip(args):
+    backups = None
+    failed = False
+    for index, (source, read) in enumerate(export_sources(args), 1):
+        if backups is None:
+            backups = backup_folder(args)
+        destination = backups / f"Stickerize-{index}.zip"
+        print(f"Exporting {source}…")
+        try:
+            stickers, folders = export_collection(read, destination)
+        except (Failure, OSError, ValueError) as error:
+            print(f"Could not export {source}: {error}", file=sys.stderr)
+            failed = True
+        else:
+            print(f"  {stickers} sticker(s), {folders} folder(s): {destination}")
+    if args.add_library and failed:
+        raise Failure("Not all backups could be exported. Check each Stickers folder for manifest.json and its images.")
+    if not backups:
+        raise Failure("No accessible legacy Stickerize app found. Keep the old app installed. Use the Mac that installed "
+                      "it, verify its provisioning profile, or select a custom build with --from BUNDLE_ID.")
+    if failed:
+        raise Failure("Not all libraries could be exported. Keep the old app installed. Check the paired Mac, bundle ID "
+                      f"and provisioning profile. Builds storing stickers outside {LIBRARY_PATH} may need an in-place "
+                      "update signed with the same team, bundle ID and App Group before export.")
+    print("Import the ZIP(s) in Stickerize Beta and check your collection. Nothing on the phone was changed.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--device", help="name or identifier of the iPhone (default: the one paired with this Mac)")
@@ -319,12 +475,24 @@ def main():
     parser.add_argument("--cli", type=pathlib.Path, help="a built stickerize tool (default: build it with swift build)")
     parser.add_argument("--backup-only", action="store_true",
                         help="only back up every Stickerize app's library; works before the new build is installed")
+    parser.add_argument("--export-zip", action="store_true",
+                        help="read-only: make one importable ZIP per old library, or use only --add-library backups offline")
     parser.add_argument("--verbose", action="store_true", help="show every devicectl command")
     parser.add_argument("--add-library", action="append", type=pathlib.Path, default=[], metavar="DIR",
                         help="also merge this Stickers folder on the Mac, e.g. a backup of an app since deleted (repeatable)")
     args = parser.parse_args()
     global VERBOSE
     VERBOSE = args.verbose
+
+    if args.export_zip:
+        if args.to or args.cli or args.dry_run or args.backup_only:
+            parser.error("--export-zip is a separate read-only mode; omit --to, --cli, --dry-run and --backup-only")
+        if args.add_library and (args.device or args.sources):
+            parser.error("--export-zip with --add-library works offline; omit --device and --from")
+        try:
+            return export_zip(args)
+        except (OSError, ValueError) as error:
+            raise Failure(f"Export failed: {error}") from error
 
     if args.cli and not (args.cli.is_file() and os.access(args.cli, os.X_OK)):
         raise Failure(f"--cli: not an executable file: {args.cli}")

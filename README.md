@@ -24,7 +24,7 @@ Turn any photo or image into stickers, then use them everywhere:
   everything can be searched by name, emoji or folder.
 
 Stickers come from Photos (multi-select), Files (any format ImageIO reads, plus page 1 of a PDF), the pasteboard,
-drag and drop, or the share sheet ("Stickerize"). A ZIP archive from Files, the pasteboard or drag and drop brings in
+drag and drop, or the share sheet ("Stickerize"). A [collection ZIP](#collection-backups-and-sharing) restores saved stickers directly. A regular image ZIP from Files, the pasteboard or drag and drop brings in
 every image inside it, including subfolders and ZIPs inside the ZIP (see [ZIP archives](#zip-archives)). The editor
 lifts every foreground subject with Vision. You choose which subjects to keep, and you can crop to the subject, add a
 white outline, and set a name and emoji. Every saved sticker is normalized to what `MSSticker.h` requires: each side
@@ -96,6 +96,33 @@ and registered by automatic signing (`REGISTER_APP_GROUPS`). Nothing else needs 
 their private keys stay in your keychain, where automatic signing finds them; nothing about signing is committed, and
 `.gitignore` also keeps keys (`.p12`, `.p8`, `.pem`, `.key`) and provisioning profiles out.
 
+### Bringing a directly installed library into TestFlight
+
+Keep the original app installed. Different bundle IDs normally have separate storage. If the old app already has
+**+ → Export Collection**, use [the in-app transfer](#collection-backups-and-sharing). Otherwise, on the Mac paired
+with your unlocked iPhone, close Stickerize on the phone and run this from the repository root.
+
+```bash
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer python3 stickerize/scripts/move-library.py --export-zip
+```
+
+This mode only reads the phone. It skips Stickerize Beta, checks that the manifest stayed unchanged, and saves
+one ZIP per distinct source library under `~/Stickerize Backups/`. Use `--device "iPhone name"` if several phones
+are paired. To choose one directly installed app, add `--from its.bundle.identifier`. To use a previous Mac backup
+offline, pass `--export-zip --add-library "/path/to/backup/Stickers"` with the folder containing `manifest.json`.
+
+AirDrop the ZIP to your iPhone or save it in Files. In Stickerize Beta, tap **Choose Files** or **+ → Files**.
+Pick one ZIP, check the preview, and tap **Import Collection**. Check sticker and folder counts and play a GIF
+before retiring the old installation. Keep the ZIP as a backup. Avoid running the script without `--export-zip`
+for this transfer. The development-to-development workflow below can write to a phone.
+
+If the old app shows stickers but the script finds none, first check earlier Mac backups. Very early versions
+stored files at the root of their App Group, outside the area readable by `devicectl`. Before any in-place
+development update, verify the original signing team, bundle ID **and actual App Group**. Some older builds used
+a shared group that does not match the bundle ID. Preserve the original app and data if any of these are unknown.
+
+### Moving between two development builds
+
 **Moving stickers to a new bundle ID:** each prefix has its own App Group, so a build with a new prefix starts with an
 empty library while the old app keeps its stickers (deleting that app deletes them). The library lives in the App
 Group's `Library/Application Support/Stickers`: `devicectl`, which the move uses, may only read and write a container's
@@ -137,6 +164,25 @@ and newer manifests included), where it lives and the move there from older buil
 (checked against what Signal's sticker creator accepts) and ZIP archives (damaged, encrypted and hostile ones included,
 name decoding measured on generated names, and how their folders become sticker folders). Vision tests run on the Mac only: Vision's instance masks don't run in the iOS Simulator.
 The scheme's Test action runs the same package tests plus the UI tests in the simulator.
+
+## Collection backups and sharing
+
+From the top of your library, choose **+ → Export Collection**, then **Save to Files** or AirDrop. This shares the
+whole library, including original PNG and GIF bytes, sticker order, names, emoji, dates and nested or empty folders.
+Only the listed images and collection metadata are included. Keyboard preferences, original source photos, and
+unrelated files stay out of the ZIP. Anyone with the ZIP can read it.
+
+Choose **+ → Files** (or **Choose Files** when empty) and select a single ZIP. The preview shows representative
+stickers and counts. **Import Collection** merges into the library root without opening the image editor.
+Existing stickers keep their order and edits. New stickers follow in the sender’s order. Matching IDs are skipped,
+as are identical image bytes already present under other IDs. Separate copies intentionally in the source are
+preserved when restoring into an empty library. Folders match by identity or by name under the same parent.
+Reimporting an unchanged collection adds nothing. A later import can restore an item you deleted.
+
+A native ZIP has a versioned `stickerize.json`, an ISO 8601 `manifest.json`, and files named by sticker ID.
+Legacy library ZIPs with the manifest and images together are accepted, including a wrapped Stickers directory.
+The limits are 10,000 stickers, 10,000 folders, 128 folder levels, 16 MiB of manifest data and 2 GiB of images.
+Stickerize stages and checks the collection before asking for confirmation. Keep it zipped and import it directly.
 
 ## ZIP archives
 

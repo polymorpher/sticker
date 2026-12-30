@@ -37,4 +37,6 @@ python3 scripts/verify-internal-beta.py "$WORK/Stickerize.ipa" --team "$TEAM_ID"
 
 ## What to test
 
+Use the [read-only Mac export](../README.md#bringing-a-directly-installed-library-into-testflight) for a directly installed library. In Beta, try **Choose Files** or **+ → Files** with [the synthetic collection](samples/legacy-collection.zip). Check that cancellation leaves the library unchanged. Confirm one top-level PNG and one animated GIF inside Ocean. Rename a sticker and import the same ZIP again. The edits should stay and no duplicates should appear. Test **+ → Export Collection** and open the saved file on another installation. The storage section under the keyboard icon shows total stickers and folders.
+
 Import a ZIP with nested folders and an animated GIF. Stop and resume the import without closing the sheet. Check sticker order and search. Try Messages and the Share extension. In Settings, add the Stickerize Beta keyboard and switch to it with the globe. With Full Access off, browse stickers, tap ABC to type, and return to Stickers. Turn suggestions off and check that the grid stops matching words. If comfortable granting Full Access, copy a sticker and paste it in a chat that supports images. Turn access off again when finished. Use sample content in any feedback.
