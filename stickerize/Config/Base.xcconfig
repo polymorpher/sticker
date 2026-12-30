@@ -7,6 +7,8 @@
 //   BUNDLE_ID_PREFIX = com.example.stickerize
 
 BUNDLE_ID_PREFIX = xyz.hiddenstate.stickerize
+STICKERIZE_DISPLAY_NAME = Stickerize
+STICKERIZE_IMPORT_SCHEME = stickerize
 // The App Group the app and its extensions share. Also written into each Info.plist as StickerizeAppGroup,
 // which is what the code reads, so nothing else needs to change if you rename it.
 APP_GROUP = group.$(BUNDLE_ID_PREFIX)

@@ -314,8 +314,10 @@ final class MessagesViewController: MSMessagesAppViewController, UISearchBarDele
 
     /// Opens the app's photo picker, importing into the folder shown here.
     private func openApp() {
+        guard let scheme = Bundle.main.object(forInfoDictionaryKey: "StickerizeImportScheme") as? String,
+              !scheme.isEmpty else { return }
         var components = URLComponents()
-        components.scheme = "stickerize"
+        components.scheme = scheme
         components.host = "import"
         if let scope { components.queryItems = [URLQueryItem(name: "folder", value: scope.uuidString)] }
         guard let url = components.url else { return }

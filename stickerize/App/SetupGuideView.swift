@@ -31,6 +31,10 @@ struct SetupGuideView: View {
                 settings
 
                 Section("More help") {
+                    Link(destination: URL(string: "https://stickerize.country/support/")!) {
+                        Label("Stickerize support", systemImage: "questionmark.circle")
+                    }
+                    .accessibilityIdentifier("setup.support")
                     NavigationLink { sharing } label: { Label("Sharing stickers", systemImage: "square.and.arrow.up") }
                     NavigationLink {
                         LocalDocument(title: "Third-party notices", resource: "libwebp-LICENSE")

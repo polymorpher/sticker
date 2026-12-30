@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>StickerizeImportScheme</key>
+	<string>$(STICKERIZE_IMPORT_SCHEME)</string>
 	<key>StickerizeAppGroup</key>
 	<string>$(APP_GROUP)</string>
 	<key>CFBundleURLTypes</key>
@@ -11,7 +13,7 @@
 			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>stickerize</string>
+				<string>$(STICKERIZE_IMPORT_SCHEME)</string>
 			</array>
 		</dict>
 	</array>

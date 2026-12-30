@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>StickerizeImportScheme</key>
+	<string>$(STICKERIZE_IMPORT_SCHEME)</string>
 	<key>StickerizeAppGroup</key>
 	<string>$(APP_GROUP)</string>
 	<!-- Messages + media: the stickers show up in the system Stickers drawer (emoji keyboard in any app, FaceTime,

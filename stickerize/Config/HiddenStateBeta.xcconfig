@@ -1,0 +1,6 @@
+// Pass with -xcconfig only for the isolated internal TestFlight build.
+// Signing team and provisioning profile choices are supplied outside source control.
+BUNDLE_ID_PREFIX = country.stickerize.ios.beta
+STICKERIZE_DISPLAY_NAME = Stickerize Beta
+STICKERIZE_IMPORT_SCHEME = stickerize-hs-beta
+STICKERIZE_PICKER_ONLY = NO

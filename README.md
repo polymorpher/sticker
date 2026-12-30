@@ -1,5 +1,7 @@
 # Stickerize
 
+[Website](https://stickerize.country/) · [Support](https://stickerize.country/support/) · [Privacy](https://stickerize.country/privacy/) · [Internal TestFlight build](stickerize/InternalBeta.md)
+
 The first-party iOS source is available under [GPL-3.0-only](LICENSE.md) ([full text](COPYING)).
 The [official App Store edition](LICENSE.md#official-apple-app-store-edition) uses the Apple Standard EULA.
 The macOS CLI, Signal export helpers, artwork and examples have separate licensing status.

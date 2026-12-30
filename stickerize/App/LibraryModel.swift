@@ -289,7 +289,8 @@ final class LibraryModel {
 
     /// `stickerize://import`, optionally with `?folder=<id>` (the folder the iMessage app is showing).
     func handle(_ url: URL) {
-        guard url.scheme == "stickerize", url.host() == "import" else { return }
+        guard let scheme = Bundle.main.object(forInfoDictionaryKey: "StickerizeImportScheme") as? String,
+              !scheme.isEmpty, url.scheme == scheme, url.host() == "import" else { return }
         let folder = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
             .first { $0.name == "folder" }?.value.flatMap(UUID.init(uuidString:))
         photoPickerRequest = ImportRequest(folder: folder.flatMap { library.folder($0)?.id })
