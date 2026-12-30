@@ -40,20 +40,44 @@ final class ReleaseFlowTests: XCTestCase {
         element.tap()
     }
 
+    @discardableResult
+    private func openStickerKeyboard() -> XCUIElement {
+        start("-StickerizeDebugScreen", "keyboard")
+        let field = app.textViews["qa.field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        let lock = find("keyboard.copyLocked")
+        if !lock.waitForExistence(timeout: 5) {
+            if !app.keyboards.firstMatch.exists { field.tap() }
+            // A reinstall can leave the system keyboard active even with Stickerize first.
+            let globe = app.buttons.matching(NSPredicate(
+                format: "label == %@ AND value == %@", "Next keyboard", "Stickerize"
+            )).firstMatch
+            if globe.waitForExistence(timeout: 3) { globe.tap() }
+            XCTAssertTrue(lock.waitForExistence(timeout: 10),
+                          "Select the Stickerize QA keyboard with Full Access off")
+        }
+        return field
+    }
+
     func testPrivacyAndPreferences() throws {
         start("-StickerizeDebugScreen", "setup")
         let toggle = app.switches["setup.suggestions"].firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        func waitForValue(_ value: String) {
+            let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value),
+                                                    object: toggle)
+            wait(for: [updated], timeout: 5)
+        }
         let old = try XCTUnwrap(toggle.value as? String)
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         let expected = old == "1" ? "0" : "1"
-        XCTAssertEqual(toggle.value as? String, expected)
+        waitForValue(expected)
         app.terminate()
         start("-StickerizeDebugScreen", "setup")
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))
         XCTAssertEqual(toggle.value as? String, expected)
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-        XCTAssertEqual(toggle.value as? String, old)
+        waitForValue(old)
         press("setup.privacy")
         let body = find("document.body")
         XCTAssertTrue(body.waitForExistence(timeout: 5))
@@ -74,9 +98,8 @@ final class ReleaseFlowTests: XCTestCase {
         XCTAssertEqual(items.count, 3)
 
         app.terminate()
-        start("-StickerizeDebugScreen", "keyboard")
+        openStickerKeyboard()
         XCTAssertTrue(find("keyboard.sticker.2").waitForExistence(timeout: 10))
-        XCTAssertTrue(find("keyboard.copyLocked").exists)
         #if STICKERIZE_PICKER_ONLY && DEBUG
         XCTAssertFalse(find("keyboard.abc").exists)
         #else
@@ -95,10 +118,7 @@ final class ReleaseFlowTests: XCTestCase {
 
     #if !STICKERIZE_PICKER_ONLY || !DEBUG
     func testTypingWithFullAccessOff() throws {
-        start("-StickerizeDebugScreen", "keyboard")
-        let field = app.textViews["qa.field"]
-        XCTAssertTrue(field.waitForExistence(timeout: 10))
-        if !find("keyboard.abc").waitForExistence(timeout: 6) { field.tap() }
+        let field = openStickerKeyboard()
         press("keyboard.abc")
         XCTAssertTrue(find("keyboard.accessOff").waitForExistence(timeout: 5))
         capture("ABC without Full Access")

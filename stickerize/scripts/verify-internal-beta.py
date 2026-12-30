@@ -74,6 +74,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.build.suffix == ".ipa":
         with tempfile.TemporaryDirectory() as temp:
+            # Preserve executable permissions and symlinks when inspecting the signed payload.
+            subprocess.run(["/usr/bin/ditto", "-x", "-k", args.build.resolve(), temp], check=True)
             apps = list((Path(temp) / "Payload").glob("*.app"))
             require(len(apps) == 1, "expected one application")
             verify(apps[0], True, args.team)
